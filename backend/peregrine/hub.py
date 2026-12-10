@@ -18,7 +18,7 @@ from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from pathlib import Path
 
-from . import DEFAULT_CONTEXT, GiB, HERMES_MIN_CONTEXT, MiB, MODELS
+from . import DEFAULT_CONTEXT, GiB, HERMES_MIN_CONTEXT, MiB, MODELS, gguf
 
 ALLOW = ["*.safetensors", "*.json", "*.jinja", "*.txt", "*.model", "*.tiktoken"]  # no *.py: never run remote code
 IGNORE = ["*/*"]  # top level only (fnmatch '*' matches '/'); drops gpt-oss's original/ and metal/ copies
@@ -506,6 +506,66 @@ def logout() -> None:
     remote.cache_clear()
 
 
+# ---------- GGUF (llama.cpp engine) ----------
+
+LLAMA_OVERHEAD = 2 * GiB  # compute buffers measured ~1.5 GiB (Inkling, ub 512, 64K) + the rest of --fit's 1 GiB margin
+SHARD = re.compile(r"-\d{5}-of-\d{5}\.gguf$")
+
+
+def ram() -> int:
+    """System RAM the CPU-side experts may take: MemAvailable minus 2 GiB for the gateway and page cache."""
+    with open("/proc/meminfo") as f:
+        avail = next(int(x.split()[1]) * 1024 for x in f if x.startswith("MemAvailable:"))
+    return max(avail - 2 * GiB, 0)
+
+
+def shards(files: dict, file: str) -> list[str]:
+    """All parts of a split GGUF given its first part; [file] when it isn't split."""
+    if not SHARD.search(file):
+        return [file]
+    n = int(file[-10:-5])
+    return [f"{file[:-20]}-{i:05d}-of-{n:05d}.gguf" for i in range(1, n + 1)]
+
+
+def gguf_files(repo: str) -> list[dict]:
+    """Quants in a GGUF repo, a split one listed once by its first part, with the size of all parts."""
+    files = remote(repo)["files"]
+    out = []
+    for f in files:
+        name = f.rsplit("/", 1)[-1]
+        if not f.endswith(".gguf") or name.startswith(("mmproj", "dspark", "imatrix")):
+            continue
+        if SHARD.search(f) and not f.endswith("-00001-of-" + f[-10:]):
+            continue
+        out.append({"file": f, "bytes": sum(files.get(p, 0) for p in shards(files, f))})
+    return sorted(out, key=lambda x: x["bytes"])
+
+
+def inspect_gguf(repo: str, file: str, budget_bytes: int) -> dict:
+    """Reads the GGUF header over HTTP (a few MB), so fit and CPU placement are known before downloading."""
+    r = remote(repo)
+    if file not in r["files"]:
+        raise KeyError(file)
+    parts = shards(r["files"], file)
+    # ponytail: no auth header, gated GGUF repos are rare
+    info = gguf.arch_info(gguf.merge([gguf.header(f"https://huggingface.co/{repo}/resolve/{r['sha']}/{p}", r["files"][p])
+                                      for p in parts]))
+    template, mtp = info.pop("template"), info.pop("mtp")
+    # speculative decoding: a DSpark drafter shipped in the repo (Inkling 2), else the model's own MTP head
+    draft = next((f for f in r["files"] if f.rsplit("/", 1)[-1].startswith("dspark") and f.endswith(".gguf")), None)
+    launch = {"tools": "tools" in template, "reasoning": any(t in template for t in ("<think>", "enable_thinking", "reasoning_effort")),
+              "kv_cache_dtype": "q8_0", "draft": draft, "spec": "draft-dspark" if draft else "draft-mtp" if mtp else None,
+              "draft_bytes": r["files"][draft] if draft else 0}
+    if draft:
+        parts = [*parts, draft]
+    f = gguf.fit(info, budget_bytes, ram(), LLAMA_OVERHEAD + launch["draft_bytes"])
+    return {"repo": r["repo"], "sha": r["sha"], "file": file, "parts": parts, "engine": "llama", "ok": f["fits"], "reason": f["reason"],
+            "warning": None, "arch": info["arch"], "model_type": info["arch"],
+            "quant": re.sub(r"(?i)^.*?[-.]((?:UD-)?I?Q\d\w*?|BF16|F16|MXFP4\w*?)(-\d{5}-of-\d{5})?\.gguf$", r"\1", file.rsplit("/", 1)[-1]), "kv_quant": "Q8_0",
+            "license": r["license"], "gated": r["gated"], "downloads": r["downloads"], "likes": r["likes"], "base": r["base"],
+            "download_bytes": sum(r["files"][p] for p in parts), "weights_bytes": info["file_bytes"], "launch": launch, "gguf": info, "fit": f}
+
+
 # ---------- local library ----------
 
 def model_id(repo: str) -> str:
@@ -537,7 +597,9 @@ def local_model(mid: str) -> dict:
     return {**json.loads((d / MANIFEST).read_text()), "path": str(d)}
 
 
-def local_fit(m: dict, budget_bytes: int) -> dict:
+def local_fit(m: dict, budget_bytes: int, context: int | None = None) -> dict:
+    if m.get("engine") == "llama":
+        return gguf.fit(m["gguf"], budget_bytes, ram(), LLAMA_OVERHEAD + m["launch"].get("draft_bytes", 0), context)
     config = json.loads((Path(m["path"]) / "config.json").read_text())
     return fit(m["weights_bytes"], config, kv_bytes(m["launch"], m.get("kv_quant")), budget_bytes)
 
@@ -559,11 +621,11 @@ class Downloads:
     def list(self) -> list[dict]:
         return [{k: v for k, v in j.items() if k != "info"} for j in self.jobs.values()]
 
-    def _id_for(self, repo: str) -> str:
+    def _id_for(self, repo: str, file: str | None = None) -> str:
         for e in [*self.jobs.values(), *library()]:  # same repo again: same folder, so files are reused
-            if e["repo"] == repo:
+            if e["repo"] == repo and e.get("file") == file:
                 return e["id"]
-        mid = model_id(repo)
+        mid = model_id(SHARD.sub(".gguf", file.rsplit("/", 1)[-1])[:-5] if file else repo)
         taken = {j["id"]: j["repo"] for j in self.jobs.values()}
         for m in library():
             taken[m["id"]] = m["repo"]
@@ -572,8 +634,8 @@ class Downloads:
         return mid
 
     async def start(self, info: dict) -> dict:
-        repo = info["repo"]
-        mid = self._id_for(repo)
+        repo, file = info["repo"], info.get("file")
+        mid = self._id_for(repo, file)
         if (MODELS / mid / MANIFEST).exists():
             return {"id": mid, "repo": repo, "status": "done"}
         if self.jobs.get(mid, {}).get("status") == "downloading":
@@ -581,12 +643,14 @@ class Downloads:
         entry = next((c for c in CATALOG if c["repo"] == repo), {})
         manifest = {"id": mid, "repo": repo, "sha": info["sha"], "role": entry.get("role"), "note": entry.get("note"),
                     **{k: info[k] for k in ("arch", "model_type", "quant", "kv_quant", "license",
-                                             "download_bytes", "weights_bytes", "launch")}}
-        job = {"id": mid, "repo": repo, "status": "downloading", "bytes": 0, "total": info["download_bytes"],
+                                             "download_bytes", "weights_bytes", "launch")},
+                    **{k: info[k] for k in ("engine", "file", "gguf") if k in info}}
+        job = {"id": mid, "repo": repo, "file": file, "status": "downloading", "bytes": 0, "total": info["download_bytes"],
                "error": None, "started": time.time(), "info": manifest}
         self.jobs[mid] = job
         proc = await asyncio.create_subprocess_exec(
             sys.executable, "-m", "peregrine.hub", "download", repo, info["sha"], str(MODELS / mid),
+            *info.get("parts", []),
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
         self.procs[mid] = proc
         asyncio.create_task(self._watch(job, proc))
@@ -624,7 +688,7 @@ class Downloads:
             self.cancel(mid)
 
 
-def _download_worker(repo: str, sha: str, dest: str) -> None:
+def _download_worker(repo: str, sha: str, dest: str, *files: str) -> None:
     from huggingface_hub import snapshot_download
     from tqdm import tqdm
 
@@ -647,10 +711,14 @@ def _download_worker(repo: str, sha: str, dest: str) -> None:
                     emit()
             return super().update(n)
 
-    snapshot_download(repo, revision=sha, local_dir=dest, allow_patterns=ALLOW, ignore_patterns=IGNORE,
+    snapshot_download(repo, revision=sha, local_dir=dest, allow_patterns=list(files) or ALLOW,
+                      ignore_patterns=None if files else IGNORE,
                       tqdm_class=Progress)
+    missing = [f for f in files if not (Path(dest) / f).is_file()]
+    if missing:
+        sys.exit(f"Hugging Face sent nothing for {', '.join(missing)}")
     emit()
 
 
 if __name__ == "__main__" and sys.argv[1:2] == ["download"]:
-    _download_worker(*sys.argv[2:5])
+    _download_worker(*sys.argv[2:])

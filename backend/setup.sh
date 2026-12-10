@@ -7,6 +7,7 @@ TRTLLM=1.3.0
 TORCH=2.14.0
 TORCH_INDEX=https://download.pytorch.org/whl/cu132   # cu132, not the default cu130: SM120 XQA JIT breaks on NVRTC 13.0 (TRT-LLM #20944)
 CUDA_V=13-4                                          # TRT-LLM 1.3.0 is built on CUDA 13.4
+LLAMA_TAG=v1.1.1                                     # llama.cpp engine for GGUF models
 ROOT=/opt/peregrine
 VENV=$ROOT/venv
 DATA=/var/lib/peregrine
@@ -71,6 +72,21 @@ step $CUR done
 
 CUR=gateway; step $CUR start
 "$VENV/bin/pip" install -c "$ROOT/constraints.txt" fastapi uvicorn httpx "huggingface_hub>=1.26" pyyaml
+step $CUR done
+
+CUR=llamacpp; step $CUR start
+# Second engine for GGUF models TRT-LLM can't run (new architectures, models bigger than VRAM).
+if [ "$(cat "$ROOT/llama/TAG" 2>/dev/null)" != "$LLAMA_TAG" ]; then
+  apt-get install -y cmake libcublas-dev-$CUDA_V cuda-nvml-dev-$CUDA_V
+  rm -rf /tmp/llama.cpp && git clone -q --depth 1 --branch "$LLAMA_TAG" https://github.com/ggml-org/llama.cpp /tmp/llama.cpp
+  # 86/89/120: Ampere, Ada, Blackwell consumer cards, the same set TRT-LLM covers here
+  cmake -S /tmp/llama.cpp -B /tmp/llama.cpp/build -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES="86;89;120" \
+    -DCMAKE_CUDA_COMPILER=/usr/local/cuda/bin/nvcc -DLLAMA_CURL=OFF -DLLAMA_BUILD_TESTS=OFF -DBUILD_SHARED_LIBS=OFF -DCMAKE_BUILD_TYPE=Release
+  cmake --build /tmp/llama.cpp/build --target llama-server -j"$(nproc)"
+  rm -rf "$ROOT/llama" && mkdir -p "$ROOT/llama" && cp -a /tmp/llama.cpp/build/bin/. "$ROOT/llama/"
+  echo "$LLAMA_TAG" >"$ROOT/llama/TAG" && rm -rf /tmp/llama.cpp
+fi
+"$ROOT/llama/llama-server" --version
 step $CUR done
 
 CUR=verify; step $CUR start

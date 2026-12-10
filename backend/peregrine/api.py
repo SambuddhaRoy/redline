@@ -1,6 +1,6 @@
 """HTTP API on 127.0.0.1:47800.
 
-/v1/*      OpenAI-compatible, proxied to trtllm-serve. Hermes Agent and the chat UI talk to this.
+/v1/*      OpenAI-compatible, proxied to trtllm-serve or llama-server. Hermes Agent and the chat UI talk to this.
 /manage/*  everything the desktop UI needs: GPU, catalog, search, downloads, library, load/unload, Hermes.
 
 Nothing lives under /api/v1/models, /api/tags or /props: Hermes probes those paths to detect LM Studio,
@@ -67,9 +67,13 @@ ALLOWED = {"model", "messages", "prompt", "tools", "tool_choice", "parallel_tool
 EFFORT = {"minimal": "low", "xhigh": "high", "ultra": "max"}  # trtllm-serve takes low|medium|high|max|none
 
 
-def sanitize(body: dict) -> dict:  # ponytail: allowlist; widen when a client needs a new field
+def sanitize(body: dict, engine_kind: str | None = None) -> dict:  # ponytail: allowlist; widen when a client needs a new field
     out = {k: v for k, v in body.items() if k in ALLOWED}
-    if out.get("reasoning_effort") in EFFORT:
+    if engine_kind == "llama":
+        # llama-server leaves reasoning_effort out of the template; templates that read it (gpt-oss, Inkling) get it here
+        if out.get("reasoning_effort"):
+            out["chat_template_kwargs"] = {"reasoning_effort": out["reasoning_effort"], **(out.get("chat_template_kwargs") or {})}
+    elif out.get("reasoning_effort") in EFFORT:
         out["reasoning_effort"] = EFFORT[out["reasoning_effort"]]
     return out
 
@@ -110,7 +114,6 @@ async def proxy(request: Request, path: str):
         return oai_error(400, "Request body must be JSON.")
     if not isinstance(body, dict):
         return oai_error(400, "Request body must be a JSON object.")
-    body = sanitize(body)
     try:
         model = await engine.ensure(body.get("model"))
     except LookupError:
@@ -118,6 +121,7 @@ async def proxy(request: Request, path: str):
         return oai_error(404, f"Model '{body.get('model')}' isn't downloaded. Available: {names}.")
     except (RuntimeError, ValueError) as e:
         return oai_error(503, str(e))
+    body = sanitize(body, model.get("engine"))
     body["model"] = model["id"]
     t0 = time.monotonic()
     try:
@@ -167,6 +171,7 @@ async def relay(resp: httpx.Response, t0: float):
 
 class RepoReq(BaseModel):
     repo: str
+    file: str | None = None  # a .gguf in the repo: runs on the llama.cpp engine
 
 
 class LoadReq(BaseModel):
@@ -221,6 +226,20 @@ def inspect(repo: str):
         raise HTTPException(404, f"{repo} doesn't exist on Hugging Face (or is private).")
 
 
+@app.get("/manage/gguf")
+def gguf_files(repo: str, file: str | None = None):
+    """Without file: the repo's single-file quants. With file: fit and CPU placement for that quant."""
+    from huggingface_hub.errors import RepositoryNotFoundError
+
+    try:
+        if not file:
+            return hub.gguf_files(repo)
+        g, b = _gpu_budget()
+        return {k: v for k, v in hub.inspect_gguf(repo, file, b).items() if k != "gguf"}
+    except (RepositoryNotFoundError, KeyError):
+        raise HTTPException(404, f"{repo}{'/' + file if file else ''} doesn't exist on Hugging Face (or is private).")
+
+
 @app.get("/manage/about")
 def about(repo: str):
     from huggingface_hub.errors import RepositoryNotFoundError
@@ -265,7 +284,10 @@ def list_downloads():
 @app.post("/manage/downloads", status_code=202)
 async def start_download(req: RepoReq):
     g, b = await asyncio.to_thread(_gpu_budget)
-    info = await asyncio.to_thread(hub.inspect, req.repo, g["compute_cap"], b)
+    if req.file:
+        info = await asyncio.to_thread(hub.inspect_gguf, req.repo, req.file, b)
+    else:
+        info = await asyncio.to_thread(hub.inspect, req.repo, g["compute_cap"], b)
     if not info["ok"]:
         raise HTTPException(400, info["reason"])
     return await downloads.start(info)

@@ -1,14 +1,15 @@
-"""Runs one trtllm-serve process at a time (TRT-LLM serves one model per process) and tracks its state."""
+"""Runs one engine process at a time (trtllm-serve, or llama-server for GGUF models) and tracks its state."""
 import asyncio
 import collections
 import os
 import signal
 import time
+from pathlib import Path
 
 import httpx
 import yaml
 
-from . import DATA, ENGINE_PORT, LOGS, VENV_BIN, hub
+from . import DATA, ENGINE_PORT, LLAMA_BIN, LOGS, VENV_BIN, hub
 
 FATAL = "Error in event loop"  # TRT-LLM 1.3.0 py_executor's log line when the executor thread dies
 
@@ -54,31 +55,17 @@ class Engine:
             if had_proc:
                 await asyncio.sleep(2)  # let the driver hand the old model's VRAM back before measuring
             g = await asyncio.to_thread(hub.gpu)
-            f = hub.local_fit(m, hub.budget(g))
+            f = hub.local_fit(m, hub.budget(g), context)
             ctx = context or f["default_context"]
             if ctx > f["max_context"] or ctx < hub.MIN_CONTEXT:
                 raise ValueError(f"{m['id']} needs more GPU memory than is free: it fits {f['max_context']} tokens "
                                  f"of context, {ctx} were asked for. Close other GPU apps or pick a smaller model.")
-            launch = m["launch"]
-            cfg = {
-                "max_batch_size": 4,  # one chat plus a few parallel agent calls
-                "max_num_tokens": 8192,
-                "enable_chunked_prefill": True,  # without it, prompts over max_num_tokens are rejected
-                "kv_cache_config": {"max_tokens": ctx, "free_gpu_memory_fraction": 0.9, "enable_block_reuse": True},
-                "cuda_graph_config": {"batch_sizes": [1, 2, 4], "enable_padding": True},  # default captures 34 graphs
-                "guided_decoding_backend": "xgrammar",  # otherwise response_format is silently ignored
-            }
-            if launch["kv_cache_dtype"] == "fp8":
-                cfg["kv_cache_config"]["dtype"] = "fp8"
-            cfg_path = DATA / "engine.yaml"
-            cfg_path.write_text(yaml.safe_dump(cfg))
-            cmd = [str(VENV_BIN / "trtllm-serve"), m["path"], "--host", "127.0.0.1", "--port", str(ENGINE_PORT),
-                   "--served_model_name", m["id"], "--max_seq_len", str(ctx), "--config", str(cfg_path),
-                   "--generation-config", "auto", "--no-telemetry"]
-            if launch.get("tool_parser"):
-                cmd += ["--tool_parser", launch["tool_parser"]]
-            if launch.get("reasoning_parser"):
-                cmd += ["--reasoning_parser", launch["reasoning_parser"]]
+            if m.get("engine") == "llama":
+                if not f["fits"]:
+                    raise ValueError(f["reason"])
+                cmd = self._llama_cmd(m, ctx, f["cpu_layers"])
+            else:
+                cmd = self._trtllm_cmd(m, ctx)
             self.log.clear()
             self.log.append("$ " + " ".join(cmd))
             env = {**os.environ, "HF_HUB_OFFLINE": "1"}
@@ -88,6 +75,54 @@ class Engine:
             self.state, self.model, self.context, self.error = "starting", m, ctx, None
             self.baseline_used_mib, self.since, self.ready = g["used_mib"], time.time(), asyncio.Event()
             asyncio.create_task(self._watch(self.proc))
+
+    @staticmethod
+    def _llama_cmd(m: dict, ctx: int, cpu_layers: list[int]) -> list[str]:
+        # No -ngl/-ot: llama.cpp's --fit measures real buffer sizes and offloads partial layers from the back,
+        # which beat our static plan on Inkling (39 vs 31.7 tok/s). gguf.fit() is the pre-download estimate.
+        # ponytail: which layers move matters (Inkling, 7.5 GB moved: first 14 layers 17 tok/s, the 10 single-pass
+        # layers 31.7); --fit's back-first order happens to spare Inkling's looped core. Pin -ot for looped models
+        # if one ever needs more moved than its tail holds.
+        cmd = [str(LLAMA_BIN / "llama-server"), "-m", str(Path(m["path"]) / m["file"]), "--host", "127.0.0.1",
+               "--port", str(ENGINE_PORT), "--alias", m["id"], "-c", str(ctx), "-fa", "auto",
+               "-ctk", "q8_0", "-ctv", "q8_0",  # q8 KV: same VRAM as f16 on Inkling's few global layers, 7x faster prefill
+               "-ub", "512", "-b", "2048", "--jinja",
+               "-np", "1",  # one slot gets the whole window; with 4 slots sharing it, OpenCode's parallel 35K + 30K calls overflowed
+               "--threads", str(os.cpu_count() // 2), "--no-webui"]
+        spec = m["launch"].get("spec")
+        # A separate drafter only pays when every expert is on the GPU: with experts in RAM, verifying a draft pulls
+        # more of them across per step (Inkling + DSpark: 24 vs 31 tok/s). A built-in MTP head pays regardless
+        # (Qwen4-35B-A3B, 7 GB of experts in RAM: 74 vs 62 tok/s, prefill 950 vs 1300).
+        if spec == "draft-mtp" or (spec and not cpu_layers):
+            cmd += ["--spec-type", spec, "--spec-draft-n-max", "3",
+                    "--spec-draft-sampling", "probabilistic"]  # agents sample at temperature > 0; greedy drafts get rejected
+            if m["launch"].get("draft"):
+                cmd += ["-md", str(Path(m["path"]) / m["launch"]["draft"]), "-ngld", "all", "-ctkd", "q8_0", "-ctvd", "q8_0"]
+        return cmd
+
+    @staticmethod
+    def _trtllm_cmd(m: dict, ctx: int) -> list[str]:
+        launch = m["launch"]
+        cfg = {
+            "max_batch_size": 4,  # one chat plus a few parallel agent calls
+            "max_num_tokens": 8192,
+            "enable_chunked_prefill": True,  # without it, prompts over max_num_tokens are rejected
+            "kv_cache_config": {"max_tokens": ctx, "free_gpu_memory_fraction": 0.9, "enable_block_reuse": True},
+            "cuda_graph_config": {"batch_sizes": [1, 2, 4], "enable_padding": True},  # default captures 34 graphs
+            "guided_decoding_backend": "xgrammar",  # otherwise response_format is silently ignored
+        }
+        if launch["kv_cache_dtype"] == "fp8":
+            cfg["kv_cache_config"]["dtype"] = "fp8"
+        cfg_path = DATA / "engine.yaml"
+        cfg_path.write_text(yaml.safe_dump(cfg))
+        cmd = [str(VENV_BIN / "trtllm-serve"), m["path"], "--host", "127.0.0.1", "--port", str(ENGINE_PORT),
+               "--served_model_name", m["id"], "--max_seq_len", str(ctx), "--config", str(cfg_path),
+               "--generation-config", "auto", "--no-telemetry"]
+        if launch.get("tool_parser"):
+            cmd += ["--tool_parser", launch["tool_parser"]]
+        if launch.get("reasoning_parser"):
+            cmd += ["--reasoning_parser", launch["reasoning_parser"]]
+        return cmd
 
     async def unload(self) -> None:
         async with self.lock:
@@ -138,7 +173,7 @@ class Engine:
         if self.proc is proc:  # died on its own or was killed by _pump, not through _stop()
             self.proc, self.state, self.since = None, "error", time.time()
             tail = "\n".join(x for x in list(self.log)[-40:] if "Error" in x or "error" in x)[-1500:]
-            self.error = f"trtllm-serve exited with code {proc.returncode}.\n{tail}"
+            self.error = f"{Path(self.log[0].split()[1]).name if self.log else 'engine'} exited with code {proc.returncode}.\n{tail}"
             self.ready.set()
 
     async def _pump(self, proc) -> None:

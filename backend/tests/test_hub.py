@@ -112,6 +112,23 @@ def test_sanitize():
         return
     body = {"model": "x", "messages": [], "options": {"num_ctx": 1}, "think": True, "reasoning_effort": "xhigh"}
     assert sanitize(body) == {"model": "x", "messages": [], "reasoning_effort": "high"}
+    # llama.cpp: the level reaches the template untouched
+    assert sanitize(dict(body), "llama")["chat_template_kwargs"] == {"reasoning_effort": "xhigh"}
+
+
+def test_gguf_shards_and_fit():
+    from peregrine import gguf
+    files = {"Q3/M-Q3-00001-of-00002.gguf": 1, "Q3/M-Q3-00002-of-00002.gguf": 1}
+    assert hub.shards(files, "Q3/M-Q3-00001-of-00002.gguf") == list(files)
+    assert hub.shards({}, "M-Q4.gguf") == ["M-Q4.gguf"]
+    G = 1 << 30
+    # 4 MoE layers of 2 GiB experts + 2 GiB dense, a 1 GiB-per-64K-token KV cache
+    info = {"n_layer": 4, "experts": [2 * G] * 4, "passes": [1, 3, 3, 1], "total": 10 * G, "context_max": 1 << 20,
+            "kv_full": G // 65536, "kv_swa": 0, "window": 0}
+    f = gguf.fit(info, budget=9 * G, ram=8 * G, overhead=G)
+    assert f["fits"] and f["default_context"] == 65536 and f["cpu_layers"] == [0, 3]  # single-pass layers go first
+    assert not gguf.fit(info, budget=9 * G, ram=G, overhead=G)["fits"]  # experts don't fit in RAM either
+    assert not gguf.fit(info, budget=3 * G, ram=99 * G, overhead=G)["fits"]  # dense part alone overflows
 
 
 if __name__ == "__main__":

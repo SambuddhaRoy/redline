@@ -13,14 +13,33 @@
 Desktop shell (UI, later) ──runs──> bootstrap.ps1  (Windows side: GPU/WSL checks, distro install, start/stop)
         │
         └──HTTP──> 127.0.0.1:47800  gateway (FastAPI, inside the "Peregrine" WSL distro)
-                     ├─ /v1/*      OpenAI-compatible proxy ──> trtllm-serve on :47801 (one model at a time)
+                     ├─ /v1/*      OpenAI-compatible proxy ──> trtllm-serve or llama-server on :47801 (one model at a time)
                      ├─ /manage/*  catalog, HF search, downloads, library, load/unload, Hermes, HF token
                      └─ Hermes Agent (WSL and Windows installs) uses /v1 as provider "peregrine"
 ```
 
 TensorRT-LLM dropped Windows after 0.17, so it runs in a dedicated Ubuntu 24.04 WSL distro that the app creates. That distro leaves your own distros alone and can be removed with `wsl --unregister Peregrine`. All WSL2 distros share one network namespace, and Windows reaches WSL's localhost through forwarding, so `http://127.0.0.1:47800/v1` works from Windows, from every distro, and for both Hermes installs.
 
-Pinned stack: TensorRT-LLM 1.3.0, PyTorch 2.14.0+cu132, CUDA 13.4 (nvcc/NVRTC only, for TensorRT-LLM's JIT kernels), Python 3.12.
+Pinned stack: TensorRT-LLM 1.3.0, PyTorch 2.14.0+cu132, CUDA 13.4 (nvcc/NVRTC only, for TensorRT-LLM's JIT kernels), Python 3.12, llama.cpp v1.1.1 (built from source by setup.sh for SM 86/89/120).
+
+## Two engines
+
+Safetensors checkpoints in NVFP4, FP8 or BF16 run on TensorRT-LLM. GGUF files run on llama.cpp, which covers architectures TensorRT-LLM lacks and models bigger than VRAM:
+
+- Before a download, the gateway reads the GGUF header over HTTP (a few MB) and estimates the fit: dense weights and KV cache on the GPU, the experts that don't fit in system RAM. Split GGUFs and CPU-side n-gram embedding tables (Qwen4's 10.7 GB one) are handled.
+- At load, llama-server's `--fit` measures the real buffers and offloads partial layers from the back. KV cache is q8_0 (7x faster prefill than f16 on Inkling at the same VRAM).
+- Speculative decoding: a model's own MTP head is always on; a separate drafter (Inkling's DSpark) only when every expert fits on the GPU.
+
+Measured on an RTX 5070 Ti 16 GB, Ryzen 7 9700X, WSL capped at 15 GB RAM, 64K context, 13-17K-token prompts:
+
+| Model | On disk | Engine | Prefill tok/s | Generation tok/s |
+|---|---|---|---|---|
+| Qwen3 8B NVFP4 | 6.0 GB | TensorRT-LLM | 14,000 | 95 |
+| Inkling 2 Mini UD-Q4_K_XL | 16.4 GB | llama.cpp | 700 | 41 |
+| Qwen4 35B-A3B UD-IQ3_XXS | 26.8 GB | llama.cpp | 1,300 | 62 |
+| same + MTP drafting | | | 950 | 74 |
+
+Placement experiments on Inkling 2 Mini (looped core: layers 6-17 run 3x per token), same 7.5 GB of experts moved: first 14 layers 17 tok/s, the 10 single-pass layers 31.7 tok/s; `--fit` 39-41 tok/s. Inkling with its DSpark drafter while experts sit in RAM: 24 tok/s (50% acceptance), so the drafter stays off there.
 
 ## Commands
 
@@ -44,7 +63,7 @@ OpenAI-compatible, for chat UIs and agents:
 | Route | Notes |
 |---|---|
 | `GET /v1/models` | Downloaded models, each with `context_length`. Hermes reads the window from here. |
-| `POST /v1/chat/completions`, `/v1/completions` | Proxied to trtllm-serve. A request for a downloaded but unloaded model loads it first (JIT, takes minutes). Unknown request fields are dropped because trtllm-serve rejects them. |
+| `POST /v1/chat/completions`, `/v1/completions` | Proxied to the engine. A request for a downloaded but unloaded model loads it first (TensorRT-LLM: JIT, takes minutes). Unknown request fields are dropped because trtllm-serve rejects them. For GGUF models `reasoning_effort` is passed to the chat template. |
 
 Management, for the desktop UI:
 
@@ -55,7 +74,8 @@ Management, for the desktop UI:
 | `GET /manage/search?q=` | HF search. `status` is `ok`, `no` (with a reason) or `check` (needs inspect) |
 | `GET /manage/variants?repo=` | A base model plus its quantized repos, compatible first. TensorRT-LLM's version of LM Studio's quant picker. |
 | `GET /manage/inspect?repo=` | Full verdict: quantization, download size, max context that fits, Hermes-ready, tool and reasoning parsers |
-| `GET/POST /manage/downloads`, `DELETE /manage/downloads/{id}` | Start (`{"repo": ...}`), list with byte progress, cancel |
+| `GET /manage/gguf?repo=[&file=]` | A GGUF repo's quants (split ones listed once by their first part), or the fit for one: context, layers whose experts go to RAM, RAM needed |
+| `GET/POST /manage/downloads`, `DELETE /manage/downloads/{id}` | Start (`{"repo": ...}`, plus `"file"` for a GGUF quant), list with byte progress, cancel |
 | `GET /manage/library`, `DELETE /manage/library/{id}` | Downloaded models with live fit |
 | `POST /manage/load` `{"model", "context"?}`, `POST /manage/unload` | One model at a time. First load of a model takes 3-6 minutes (JIT compile). Later loads take about a minute. |
 | `GET /manage/logs?n=`, `GET /manage/stats` | Engine log tail; time to first token and tokens/s per request |

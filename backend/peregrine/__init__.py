@@ -8,6 +8,7 @@ DATA = Path(os.environ.get("PEREGRINE_DATA", "/var/lib/peregrine"))
 MODELS = DATA / "models"
 LOGS = DATA / "logs"
 VENV_BIN = Path(os.environ.get("PEREGRINE_VENV_BIN", "/opt/peregrine/venv/bin"))
+LLAMA_BIN = Path(os.environ.get("PEREGRINE_LLAMA_BIN", "/opt/peregrine/llama"))
 GATEWAY_PORT = int(os.environ.get("PEREGRINE_PORT", "47800"))
 ENGINE_PORT = GATEWAY_PORT + 1  # trtllm-serve, never exposed directly
 
