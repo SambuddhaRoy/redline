@@ -20,6 +20,10 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
@@ -45,13 +49,25 @@ import androidx.compose.ui.unit.sp
 import kotlin.math.cos
 import kotlin.math.sin
 
-// Redline's palette: black canvas, white ink, one lime accent.
-val Ink = Color(0xFFFFFFFF)
-val Ink2 = Color(0xFF8C8C8C)
-val Ink3 = Color(0xFF4A4A4A)
-val Line = Color(0xFF1C1C1C)
-val Lime = Color(0xFFC6FF3D)
-val Hot = Color(0xFFFF5A4E)
+/** Light or dark. Every color below reads [t], so flipping the mode cross-fades the whole app. */
+object Theme {
+    var mode by mutableStateOf("auto") // auto | light | dark
+    var systemDark by mutableStateOf(true)
+    val dark get() = if (mode == "auto") systemDark else mode == "dark"
+    var t by mutableFloatStateOf(1f) // 1 = dark, 0 = light, animated between
+}
+private fun pick(dark: Long, light: Long) = lerp(Color(light), Color(dark), Theme.t)
+
+// Redline's palette: one canvas, one ink in three strengths, one lime accent.
+val Paper get() = pick(0xFF000000, 0xFFFFFFFF)
+val Ink get() = pick(0xFFFFFFFF, 0xFF0A0A0A)
+val Ink2 get() = pick(0xFF8C8C8C, 0xFF6B6B6B)
+val Ink3 get() = pick(0xFF4A4A4A, 0xFFAAAAAA)
+val Line get() = pick(0xFF1C1C1C, 0xFFE6E6E6)
+val Well get() = pick(0xFF0E0E0E, 0xFFF3F3F3) // code, diffs, cards
+val Lime get() = pick(0xFFC6FF3D, 0xFF4A7A00) // accent as ink: darkened on white so it stays readable
+val Volt = Color(0xFFC6FF3D) // accent as fill, both modes: black sits on it
+val Hot get() = pick(0xFFFF5A4E, 0xFFD5372C)
 
 @OptIn(ExperimentalTextApi::class) // FontVariation is still marked experimental
 // One variable file; each entry pins the weight axis (the weight alone only picks the entry, it doesn't set the axis)

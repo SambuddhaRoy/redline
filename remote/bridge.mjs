@@ -6,13 +6,16 @@
 // logged with a sequence number, so a phone that reconnects (or a second phone) replays the whole conversation.
 //
 // Auth: a pairing code saved in ~/.redline-remote.json, sent as "Authorization: Bearer <code>".
-// ponytail: plain HTTP on the LAN; put it behind Tailscale or a TLS proxy before exposing it anywhere else.
+// Discovery: phones broadcast "redline?" to UDP 47820; the reply carries the PC's name and addresses, never the code.
+// ponytail: plain HTTP on the LAN; off it, reach the PC over Tailscale (WireGuard) rather than opening the port.
 import { spawn, execFileSync } from 'node:child_process';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { createSocket } from 'node:dgram';
+import { createReadStream, createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { homedir, hostname, networkInterfaces } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join, parse, resolve } from 'node:path';
+import { pipeline } from 'node:stream/promises';
 
 const CONFIG = join(homedir(), '.redline-remote.json');
 const GATEWAY = 'http://127.0.0.1:47800';
@@ -28,10 +31,13 @@ const defaults = {
   projects: [], // extra folders to offer; git repos in your home folder are found on their own
 };
 const saved = existsSync(CONFIG) ? JSON.parse(readFileSync(CONFIG, 'utf8')) : {};
-const cfg = { ...defaults, ...saved, harnesses: { ...defaults.harnesses, ...saved.harnesses } };
+const cfg = { recent: [], ...defaults, ...saved, harnesses: { ...defaults.harnesses, ...saved.harnesses } };
+if (process.env.REDLINE_REMOTE_PORT) cfg.port = Number(process.env.REDLINE_REMOTE_PORT);
+const DISCOVERY = 47820; // fixed, so a phone knows where to ask even when the HTTP port moves
+const save = () => writeFileSync(CONFIG, JSON.stringify({ ...saved, code: cfg.code, recent: cfg.recent }, null, 2));
 if (!cfg.code) {
   cfg.code = Array.from(randomBytes(10), (b) => ABC[b % ABC.length]).join('');
-  writeFileSync(CONFIG, JSON.stringify({ ...saved, code: cfg.code }, null, 2));
+  save();
 }
 
 function which(cmd) {
@@ -42,6 +48,17 @@ function which(cmd) {
     return process.platform === 'win32' ? lines.find((l) => /\.(exe|cmd|bat|com)$/i.test(l)) ?? null : lines[0] ?? null;
   } catch { return null; }
 }
+// The PC's Tailscale name, so a paired phone can still reach it away from home
+let tailnet = null;
+try {
+  const ts = which('tailscale');
+  if (ts) tailnet = JSON.parse(execFileSync(ts, ['status', '--json'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000 })).Self?.DNSName?.replace(/\.$/, '') || null;
+} catch { /* not logged in */ }
+const addresses = () => [
+  ...Object.values(networkInterfaces()).flat().filter((i) => i && i.family === 'IPv4' && !i.internal).map((i) => i.address),
+  ...(tailnet ? [tailnet] : []),
+];
+
 const harnesses = Object.entries(cfg.harnesses).map(([id, h]) => ({ id, name: h.name, command: h.command, path: which(h.command[0]) }));
 
 function projects() {
@@ -50,7 +67,7 @@ function projects() {
   for (const d of readdirSync(home, { withFileTypes: true })) {
     if (d.isDirectory() && !d.name.startsWith('.') && existsSync(join(home, d.name, '.git'))) found.add(join(home, d.name));
   }
-  return [...found].filter((p) => existsSync(p)).sort((a, b) => a.localeCompare(b));
+  return [...found].filter((p) => existsSync(p) && !cfg.recent.includes(p)).sort((a, b) => a.localeCompare(b));
 }
 
 // ---------- agents ----------
@@ -60,7 +77,10 @@ let nextId = 1;
 function startAgent(harnessId, cwd) {
   const h = harnesses.find((x) => x.id === harnessId);
   if (!h?.path) throw new Error(`${harnessId} isn't installed on this PC`);
+  cwd = resolve(cwd);
   if (!existsSync(cwd)) throw new Error(`${cwd} doesn't exist`);
+  cfg.recent = [cwd, ...cfg.recent.filter((p) => p !== cwd)].slice(0, 6);
+  save();
   // .cmd/.bat shims (npx) need a shell on Windows; real executables don't
   const shell = process.platform === 'win32' && /\.(cmd|bat)$/i.test(h.path);
   const proc = spawn(shell ? h.command[0] : h.path, h.command.slice(1), { cwd, shell, windowsHide: true });
@@ -92,6 +112,8 @@ function startAgent(harnessId, cwd) {
 }
 
 const summary = (a) => ({ id: a.id, harness: a.harness, name: a.name, cwd: a.cwd, started: a.started, events: a.log.length, exited: a.exited });
+
+const hidden = (e) => Number(e.name.startsWith('.')); // dot-folders go last: a home folder has dozens
 
 // ---------- http ----------
 const fails = new Map(); // ip -> [count, firstAt]
@@ -127,7 +149,41 @@ createServer(async (req, res) => {
   if (!authorized(req)) return json(res, 401, { error: 'Wrong pairing code' });
   try {
     if (parts[1] === 'hello') {
-      return json(res, 200, { host: hostname(), harnesses: harnesses.map(({ command, ...h }) => ({ ...h, available: !!h.path })), projects: projects() });
+      return json(res, 200, {
+        host: hostname(), home: homedir(), addresses: addresses(),
+        harnesses: harnesses.map(({ command, ...h }) => ({ ...h, available: !!h.path })),
+        recent: cfg.recent.filter((p) => existsSync(p)), projects: projects(),
+      });
+    }
+    if (parts[1] === 'fs') {
+      // Browse the PC: a folder comes back as JSON, a file as its bytes. POST makes a folder.
+      // ponytail: no sandbox; whoever holds the code can already run any command through an agent
+      const p = resolve(url.searchParams.get('path') || homedir());
+      if (req.method === 'POST') { mkdirSync(p, { recursive: true }); return json(res, 200, { path: p }); }
+      const st = statSync(p);
+      if (!st.isDirectory()) {
+        res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': st.size });
+        return void (await pipeline(createReadStream(p), res));
+      }
+      const entries = readdirSync(p, { withFileTypes: true }).map((d) => {
+        let size = 0;
+        try { if (!d.isDirectory()) size = statSync(join(p, d.name)).size; } catch { /* locked or a broken link */ }
+        return { name: d.name, path: join(p, d.name), dir: d.isDirectory(), size };
+      }).sort((a, b) => b.dir - a.dir || hidden(a) - hidden(b) || a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+      return json(res, 200, { path: p, parent: dirname(p) === p ? null : dirname(p), entries });
+    }
+    if (parts[1] === 'upload' && req.method === 'POST') {
+      // Phone attachments land in <project>/.redline/uploads, where the agent can read them and git won't see them
+      const cwd = resolve(url.searchParams.get('dir') ?? '');
+      if (!existsSync(cwd)) throw new Error(`${cwd} doesn't exist`);
+      const dir = join(cwd, '.redline', 'uploads');
+      mkdirSync(dir, { recursive: true });
+      if (!existsSync(join(cwd, '.redline', '.gitignore'))) writeFileSync(join(cwd, '.redline', '.gitignore'), '*\n');
+      const { name, ext } = parse(basename(url.searchParams.get('name') || 'file').replace(/[<>:"|?*\x00-\x1f]/g, '_'));
+      let file = join(dir, name + ext);
+      for (let k = 2; existsSync(file); k++) file = join(dir, `${name} ${k}${ext}`);
+      await pipeline(req, createWriteStream(file));
+      return json(res, 200, { path: file });
     }
     if (parts[1] === 'redline') {
       // engine state and the last request's speed, for the phone's live readout
@@ -167,12 +223,21 @@ createServer(async (req, res) => {
     }
     json(res, 404, { error: 'not found' });
   } catch (e) {
-    json(res, 400, { error: e.message });
+    if (!res.headersSent) json(res, 400, { error: e.code === 'ENOENT' ? 'Not found' : e.message });
+    else res.destroy();
   }
 }).listen(cfg.port, process.env.REDLINE_REMOTE_HOST ?? cfg.host ?? '0.0.0.0', () => {
-  const ips = Object.values(networkInterfaces()).flat().filter((i) => i && i.family === 'IPv4' && !i.internal).map((i) => i.address);
   console.log(`\n  redline remote\n`);
-  for (const ip of ips) console.log(`  address   ${ip}:${cfg.port}`);
+  for (const a of addresses()) console.log(`  address   ${a}:${cfg.port}`);
   console.log(`  code      ${cfg.code}\n`);
   console.log(`  harnesses ${harnesses.map((h) => `${h.name}${h.path ? '' : ' (not installed)'}`).join(', ')}\n`);
 });
+
+// ---------- discovery ----------
+const udp = createSocket({ type: 'udp4', reuseAddr: true });
+udp.on('message', (m, from) => {
+  if (m.toString() !== 'redline?') return;
+  udp.send(JSON.stringify({ redline: 1, host: hostname(), port: cfg.port, addresses: addresses() }), from.port, from.address);
+});
+udp.on('error', (e) => console.log(`  discovery off: ${e.message}`));
+udp.bind(DISCOVERY);

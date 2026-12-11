@@ -2,13 +2,14 @@ package app.redline.remote
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity
-import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
-import androidx.activity.enableEdgeToEdge
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
-        enableEdgeToEdge(SystemBarStyle.dark(android.graphics.Color.TRANSPARENT), SystemBarStyle.dark(android.graphics.Color.TRANSPARENT))
+        // the theme is settled before the first frame, so nothing flashes; App() animates later changes
+        Theme.mode = getSharedPreferences("pair", MODE_PRIVATE).getString("theme", "auto")!!
+        Theme.systemDark = resources.configuration.isNightModeActive
+        Theme.t = if (Theme.dark) 1f else 0f
         super.onCreate(savedInstanceState)
         setContent { App() }
     }

@@ -126,9 +126,21 @@ or `/model custom:peregrine:<model id>` inside a session. Hermes Agent warns tha
 node remote/bridge.mjs
 ```
 
-It prints the PC's addresses and a pairing code (kept in `~/.redline-remote.json`). Enter both in the app. Windows asks once whether Node may accept connections on private networks; allow it. The phone and PC need to share a network, or both be on Tailscale.
+It prints the PC's addresses and a pairing code (kept in `~/.redline-remote.json`). Windows asks once whether Node may accept connections on private networks; allow it.
 
-On the phone you open a session in any git repo in your home folder (or any folder you type), chat with the agent, approve or deny its tool calls, read diffs, and switch the model, effort and mode the harness offers. The engine's live speed shows while it works. Sessions keep running on the PC when the phone sleeps; reopening one replays it from the bridge's log.
+Pairing: open the app on the same Wi-Fi. It finds the PC by UDP broadcast on port 47820 (the reply carries the PC's name and addresses, never the code), so you only type the code, once. The app saves every address the PC reports: its LAN addresses, plus its Tailscale IP and MagicDNS name when Tailscale is running. On launch, and whenever the current address stops answering, it tries them all at once and keeps the first that answers. If none answer it broadcasts again, in case DHCP moved the PC. Leaving the house is then just a matter of turning Tailscale on.
+
+From anywhere: install [Tailscale](https://tailscale.com) on the PC and the phone, signed in to the same account, and keep it on. The bridge's port never opens to the internet, and the traffic is WireGuard-encrypted end to end. Pair once at home (or type the PC's `100.x` address or `name.tailnet.ts.net`), and the phone reaches the PC through the tailnet from mobile data or other Wi-Fi. Don't forward 47820 on your router instead: the bridge is plain HTTP, guarded only by the pairing code.
+
+On the phone:
+
+- **Sessions.** Start one in a recent folder, any git repo in your home folder, or any folder on the PC; the browser can also make a new folder for a new project. Inside a session, "new" starts a fresh conversation in the same harness, and an empty session lists the folder's earlier ones (including ones from the desktop TUI, when the harness can list them: OpenCode and Hermes both can) to pick back up, replayed in full.
+- **Output.** Agent text renders as GitHub-flavored markdown: headings, nested and task lists, tables, quotes, links, and fenced code with syntax colors, a language label and a copy button. Long-press selects any text.
+- **Files.** Attach files from the phone with "+". They upload to `<project>/.redline/uploads` (git-ignored by the bridge) and go to the agent as ACP `resource_link`s. "files" browses the project; tool calls and diffs link to the files they touched. The viewer shows code with line numbers, markdown, and images, and "save" copies any file to the phone.
+- **Agent control.** Approve or deny tool calls, read diffs, and switch the model, effort and mode the harness offers. The engine's live speed shows while it works.
+- **Theme.** Light, dark, or following the system: the circle in the home screen's header cycles them, and the whole app cross-fades.
+
+Sessions keep running on the PC when the phone sleeps; reopening one replays it from the bridge's log.
 
 More harnesses go in `~/.redline-remote.json`:
 
@@ -138,7 +150,7 @@ More harnesses go in `~/.redline-remote.json`:
 
 The bridge speaks plain HTTP with the pairing code as a bearer token, and locks an address out for a minute after ten wrong codes. Keep it on your LAN or a tailnet; don't forward the port to the internet.
 
-Build the app with `mobile/gradlew assembleRelease` (JDK 17+, Android SDK 37).
+Build the app with `mobile/gradlew assembleRelease` (JDK 17+, Android SDK 37). `REDLINE_REMOTE_PORT` moves the bridge's HTTP port; discovery stays on UDP 47820.
 
 ## Limits worth knowing
 
