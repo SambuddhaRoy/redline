@@ -513,7 +513,7 @@ def logout() -> None:
 
 # ---------- GGUF (llama.cpp engine) ----------
 
-LLAMA_OVERHEAD = 2 * GiB  # compute buffers measured ~1.5 GiB (Inkling, ub 512, 64K) + the rest of --fit's 1 GiB margin
+LLAMA_OVERHEAD = 2 * GiB  # compute buffers (~1.5 GiB at ub 512, more at the 1024 we run) + --fit-target 256 MiB; 15.5 of 16 GiB used in practice
 SHARD = re.compile(r"-\d{5}-of-\d{5}\.gguf$")
 
 

@@ -35,9 +35,35 @@ Measured on an RTX 5070 Ti 16 GB, Ryzen 7 9700X, WSL capped at 15 GB RAM, 64K co
 | Model | On disk | Engine | Prefill tok/s | Generation tok/s |
 |---|---|---|---|---|
 | Qwen3 8B NVFP4 | 6.0 GB | TensorRT-LLM | 14,000 | 95 |
-| Inkling 2 Mini UD-Q4_K_XL | 16.4 GB | llama.cpp | 700 | 41 |
-| Qwen4 35B-A3B UD-IQ3_XXS | 26.8 GB | llama.cpp | 1,300 | 62 |
-| same + MTP drafting | | | 950 | 74 |
+| Inkling 2 Mini UD-Q4_K_XL | 16.4 GB | llama.cpp | 2,075 | 46 |
+| Qwen4 35B-A3B UD-IQ3_XXS (MTP drafting) | 26.8 GB | llama.cpp | 1,840 | 82 |
+
+### Against bare llama.cpp
+
+Same llama-server binary (v1.1.1), same machine, 13-17K-token prompts, 600 tokens out, median of 3. "Bare" is `llama-server -m <model> -c 65536 --jinja` with everything else at its defaults (`--fit` on, f16 KV, 4 slots). Numbers through the gateway match the engine's own to within 1%.
+
+| | Inkling prefill | Inkling generation | Qwen4 prefill | Qwen4 generation |
+|---|---|---|---|---|
+| bare llama.cpp | 308 | 14.2 | 1,160 | 61.6 |
+| Redline | **2,075** | **46.0** | **1,840** | **82.5** |
+| | 6.7x | 3.2x | 1.6x | 1.3x |
+
+What each change is worth, one at a time from the previous Redline config (`-ub 512`, q8 KV, 1 slot, 8 threads):
+
+| Change | Inkling prefill / gen | Qwen4 prefill / gen | Kept |
+|---|---|---|---|
+| q8 KV + 1 slot (vs bare) | 784 / 44.0 | 1,422 / 65.2 | yes |
+| MTP drafting, 3 tokens | | 1,088 / 80.8 | yes |
+| `--fit-target 256` (vs 1024 MiB) | 822 / 46.2 | 1,225 / 80.9 | yes |
+| `-ub 1024` | 1,271 / 46.1 | 1,782 / 80.7 | yes |
+| `-ub 2048` | 856 / 13.8 | 2,346 / 73.3 | no: Inkling's bigger buffers push its looped core to the CPU |
+| `--load-mode none` (no mmap; CPU weights repacked) | 1,559 / 45.6 | doesn't fit in RAM | when the CPU share fits |
+| `-ub 1024` + `--load-mode none` | 2,050 / 46.3 | | yes |
+| 16 threads (SMT) | 761 / 31.7 | 1,054 / 53.1 | no |
+| 7 threads, `--prio 2 --poll 100` | no change | | no |
+| MTP 2 / 5 draft tokens | | 1,074 / 78.3, 1,072 / 69.2 | no, 3 |
+
+Generation is bound by system RAM bandwidth for the experts on the CPU, which is why only placement moves it. More WSL memory (`.wslconfig`) would let Qwen4 take `--load-mode none` too.
 
 Placement experiments on Inkling 2 Mini (looped core: layers 6-17 run 3x per token), same 7.5 GB of experts moved: first 14 layers 17 tok/s, the 10 single-pass layers 31.7 tok/s; `--fit` 39-41 tok/s. Inkling with its DSpark drafter while experts sit in RAM: 24 tok/s (50% acceptance), so the drafter stays off there.
 
@@ -91,6 +117,28 @@ hermes chat --provider peregrine -m <model id>
 ```
 
 or `/model custom:peregrine:<model id>` inside a session. Hermes Agent warns that Nous Hermes 3/4 models are not built for agent work, so the catalog lists them as chat models. For coding with Hermes Agent, pick a coding model from the catalog.
+
+## Phone remote
+
+`mobile/` is an Android app for driving coding agents on this PC from a phone: OpenCode, Hermes Agent, or anything else that speaks the [Agent Client Protocol](https://agentclientprotocol.com). On the PC, run the bridge (Node, no dependencies):
+
+```
+node remote/bridge.mjs
+```
+
+It prints the PC's addresses and a pairing code (kept in `~/.redline-remote.json`). Enter both in the app. Windows asks once whether Node may accept connections on private networks; allow it. The phone and PC need to share a network, or both be on Tailscale.
+
+On the phone you open a session in any git repo in your home folder (or any folder you type), chat with the agent, approve or deny its tool calls, read diffs, and switch the model, effort and mode the harness offers. The engine's live speed shows while it works. Sessions keep running on the PC when the phone sleeps; reopening one replays it from the bridge's log.
+
+More harnesses go in `~/.redline-remote.json`:
+
+```json
+{ "harnesses": { "claude": { "name": "Claude Code", "command": ["npx", "-y", "@zed-industries/claude-code-acp"] } } }
+```
+
+The bridge speaks plain HTTP with the pairing code as a bearer token, and locks an address out for a minute after ten wrong codes. Keep it on your LAN or a tailnet; don't forward the port to the internet.
+
+Build the app with `mobile/gradlew assembleRelease` (JDK 17+, Android SDK 37).
 
 ## Limits worth knowing
 

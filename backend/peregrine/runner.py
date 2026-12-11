@@ -63,7 +63,7 @@ class Engine:
             if m.get("engine") == "llama":
                 if not f["fits"]:
                     raise ValueError(f["reason"])
-                cmd = self._llama_cmd(m, ctx, f["cpu_layers"])
+                cmd = self._llama_cmd(m, ctx, f["cpu_layers"], f["cpu_bytes"])
             else:
                 cmd = self._trtllm_cmd(m, ctx)
             self.log.clear()
@@ -77,7 +77,7 @@ class Engine:
             asyncio.create_task(self._watch(self.proc))
 
     @staticmethod
-    def _llama_cmd(m: dict, ctx: int, cpu_layers: list[int]) -> list[str]:
+    def _llama_cmd(m: dict, ctx: int, cpu_layers: list[int], cpu_bytes: int = 0) -> list[str]:
         # No -ngl/-ot: llama.cpp's --fit measures real buffer sizes and offloads partial layers from the back,
         # which beat our static plan on Inkling (39 vs 31.7 tok/s). gguf.fit() is the pre-download estimate.
         # ponytail: which layers move matters (Inkling, 7.5 GB moved: first 14 layers 17 tok/s, the 10 single-pass
@@ -86,9 +86,18 @@ class Engine:
         cmd = [str(LLAMA_BIN / "llama-server"), "-m", str(Path(m["path"]) / m["file"]), "--host", "127.0.0.1",
                "--port", str(ENGINE_PORT), "--alias", m["id"], "-c", str(ctx), "-fa", "auto",
                "-ctk", "q8_0", "-ctv", "q8_0",  # q8 KV: same VRAM as f16 on Inkling's few global layers, 7x faster prefill
-               "-ub", "512", "-b", "2048", "--jinja",
+               # Measured against bare llama-server (README, "Tuning"): ub 1024 lifts prefill 46-55% at the same
+               # decode speed; 2048 costs decode (Inkling 46 -> 14 tok/s: its bigger compute buffer pushes the looped
+               # core to the CPU). fit-target 256 instead of 1024 MiB keeps one more slice of experts on the GPU (+5%).
+               "-ub", "1024", "-b", "2048", "--fit-target", "256", "--jinja",
                "-np", "1",  # one slot gets the whole window; with 4 slots sharing it, OpenCode's parallel 35K + 30K calls overflowed
                "--threads", str(os.cpu_count() // 2), "--no-webui"]
+        # Without mmap, CPU-side weights load into plain memory and get repacked for the CPU kernels: Inkling
+        # prefill 1270 -> 2050 tok/s. Needs RAM for everything on the CPU, including tables like Qwen4's 10.7 GB
+        # n-gram embedding, which only mmap can leave on disk; those models keep mmap.
+        cpu_always = m.get("gguf", {}).get("file_bytes", 0) - m.get("gguf", {}).get("total", 0)
+        if cpu_bytes + cpu_always + hub.GiB < hub.ram():
+            cmd += ["--load-mode", "none"]
         spec = m["launch"].get("spec")
         # A separate drafter only pays when every expert is on the GPU: with experts in RAM, verifying a draft pulls
         # more of them across per step (Inkling + DSpark: 24 vs 31 tok/s). A built-in MTP head pays regardless
