@@ -13,6 +13,8 @@
   let query = $state('');
   let searching = $state(false);
   let selRepo = $state(null);
+  let selFile = $state(null); // a GGUF repo holds many quants; this picks one
+  let quants = $state(null); // GET /manage/gguf: the selected GGUF repo's quants
   let detail = $state(null);
   let variants = $state([]);
   let ctx = $state(null);
@@ -50,12 +52,13 @@
     refreshLibrary();
   });
 
-  const localOf = (repo) => library.find((l) => l.repo === repo);
-  const jobOf = (repo) => downloads.find((d) => d.repo === repo && d.status === 'downloading');
+  // Without a file, any quant of the repo counts.
+  const localOf = (repo, file) => library.find((l) => l.repo === repo && (!file || l.file === file));
+  const jobOf = (repo, file) => downloads.find((d) => d.repo === repo && (!file || d.file === file) && d.status === 'downloading');
 
   function card(x) {
-    const local = localOf(x.repo);
-    const job = jobOf(x.repo);
+    const local = localOf(x.repo, x.file);
+    const job = jobOf(x.repo, x.file);
     const fit = local?.fit ?? x.fit;
     const launch = local?.launch ?? x.launch ?? {};
     const runnable = x.ok ?? x.status !== 'no';
@@ -65,15 +68,17 @@
     else if (local) status = 'On this PC';
     else if (job) status = `${gb(job.bytes)} of ${gb(job.total)}`;
     else if (!runnable) status = x.reason?.startsWith('Too large') ? 'Too big for this GPU' : 'Won’t run';
+    else if (x.status === 'gguf') status = 'Pick a quant';
     else if (fit && !fit.fits) status = 'Needs more GPU memory';
     else status = size ? 'Get · ' + gb(size) : 'Check';
     const badges = [];
+    if ((local?.engine ?? x.engine) === 'llama' || x.status === 'gguf') badges.push('llama.cpp');
     if (launch.tools) badges.push('Tools');
     if (launch.reasoning) badges.push('Thinking');
     if (launch.tools && fit?.hermes_ready) badges.push('Hermes Agent');
     return {
-      repo: x.repo, quant: x.quant ?? local?.quant ?? '?', status, badges, job, runnable,
-      meta: fit?.fits ? `${size ? gb(size) + ' · ' : ''}up to ${kTokens(fit.max_context)} context` : (size ? gb(size) : x.repo),
+      key: x.id ?? x.repo, repo: x.repo, file: x.file, quant: x.quant ?? local?.quant ?? '?', status, badges, job, runnable,
+      meta: fit?.fits ? `${size ? gb(size) + ' · ' : ''}up to ${kTokens(fit.max_context)} context${fit.cpu_bytes ? ` · ${gb(fit.cpu_bytes)} in RAM` : ''}` : (size ? gb(size) : x.repo),
       faded: !runnable || (fit && !fit.fits && !local),
     };
   }
@@ -81,26 +86,35 @@
   const items = $derived.by(() => {
     if (tab === 'picks') return (catalog ?? []).map(card);
     if (tab === 'pc') {
-      const jobs = downloads.filter((d) => d.status === 'downloading' && !localOf(d.repo)).map((d) => ({ repo: d.repo, download_bytes: d.total, ok: true }));
+      const jobs = downloads.filter((d) => d.status === 'downloading' && !localOf(d.repo, d.file)).map((d) => ({ id: d.id, repo: d.repo, file: d.file, download_bytes: d.total, ok: true }));
       return [...library, ...jobs].map(card);
     }
     return (results ?? []).map(card);
   });
 
-  async function select(repo, openAbout = false) {
-    if (selRepo === repo) { if (openAbout) aboutOpen = true; return; }
+  async function select(repo, openAbout = false, file = null) {
+    if (selRepo === repo && selFile === file) { if (openAbout) aboutOpen = true; return; }
+    const sameRepo = selRepo === repo;
+    // before the reset below: a GGUF repo reached from search or from "Other versions"
+    const listed = [...(results ?? []), ...variants].find((r) => r.repo === repo);
     aboutOpen = openAbout;
     selRepo = repo;
+    selFile = file;
     detail = null;
-    variants = [];
+    if (!sameRepo) { variants = []; quants = null; }
     ctx = null;
     confirmDelete = false;
     error = '';
-    const local = localOf(repo);
+    const local = localOf(repo, file);
     const fromCatalog = catalog?.find((c) => c.repo === repo);
+    const isGguf = local?.engine === 'llama' || !!file || listed?.status === 'gguf';
     try {
-      detail = local ? { ...fromCatalog, ...local, ok: true } : fromCatalog ?? (await api.inspect(repo));
-      if (selRepo !== repo) return;
+      if (isGguf && !quants) api.ggufFiles(repo).then((l) => { if (selRepo === repo) quants = l; }).catch(() => {});
+      if (local) detail = { ...fromCatalog, ...local, ok: true };
+      else if (file) detail = await api.ggufFit(repo, file);
+      else if (isGguf) detail = { repo, status: 'gguf', quant: 'GGUF' };
+      else detail = fromCatalog ?? (await api.inspect(repo));
+      if (selRepo !== repo || selFile !== file) return;
       if (detail.base && detail.base !== repo) variants = (await api.variants(detail.base)).filter((v) => v.repo !== repo).slice(0, 8);
     } catch (e) {
       error = e.message;
@@ -127,19 +141,32 @@
   // Selected model: memory bar and context slider.
   const d = $derived.by(() => {
     if (!detail) return null;
-    const local = localOf(detail.repo);
+    const local = localOf(detail.repo, detail.file);
     const fit = local?.fit ?? detail.fit;
     const c = card(detail);
+    const llama = (local ?? detail).engine === 'llama';
     const loaded = local && engine?.model === local.id;
-    if (!fit || !gpu?.total_mib) return { c, local, loaded, fit: null };
+    if (!fit || !gpu?.total_mib) return { c, local, loaded, fit: null, ok: true };
     const value = Math.max(4096, ctx ?? (loaded ? engine.context : fit.default_context) ?? 4096);
     const total = gpu.total_mib * 2 ** 20;
     const kv = value * fit.kv_bytes_per_token;
-    const spare = fit.budget_bytes - fit.weights_bytes - fit.overhead_bytes - kv;
+    const room = fit.budget_bytes - fit.overhead_bytes - kv; // GPU memory left for weights
+    const spare = room - fit.weights_bytes;
+    // llama.cpp moves expert weights to system RAM when the GPU runs out; the dense part and caches stay.
+    // ponytail: continuous estimate, the engine moves whole layers, so the real RAM share runs a little higher
+    const onGpu = llama ? Math.max(0, Math.min(fit.weights_bytes, room)) : fit.weights_bytes;
+    const inRam = fit.weights_bytes - onGpu;
+    let blocked = null;
+    if (!llama && spare < 0) blocked = `Needs ${gb(-spare)} more. Lower the context or close other GPU apps.`;
+    else if (llama && room < fit.gpu_min_bytes) blocked = `Needs ${gb(fit.gpu_min_bytes - room)} more GPU memory even with every expert in system RAM. Lower the context.`;
+    else if (llama && inRam > fit.ram_bytes) blocked = `Needs ${gb(inRam)} of system RAM for experts, ${gb(fit.ram_bytes)} is free. Lower the context.`;
+    const verdict = blocked ?? (inRam > 0
+      ? `Fits, with ${gb(inRam)} of experts in system RAM. Slower than all on the GPU, still quick for a mixture-of-experts model.`
+      : `Fits, with ${gb(spare)} to spare.`);
     const pct = (b) => Math.max(0, Math.min(100, (100 * b) / total)).toFixed(2) + '%';
     const segs = [
       ['Windows and apps', total - fit.budget_bytes, 'var(--muted)'],
-      ['Model weights', fit.weights_bytes, 'var(--ink)'],
+      [inRam > 0 ? 'Weights on GPU' : 'Model weights', onGpu, 'var(--ink)'],
       ['Context memory', kv, 'var(--accent)'],
       ['Engine', fit.overhead_bytes, 'var(--line-soft)'],
     ].map(([label, bytes, fill]) => ({ label, bytes, fill, width: pct(bytes) }));
@@ -150,9 +177,9 @@
     else if (value < 64000) hermes = (fit.model_max ?? 0) < 64000
       ? `Hermes Agent needs 64K of context. This model tops out at ${kTokens(fit.model_max)}.`
       : 'Hermes Agent needs 64K of context. Slide past the marker.';
-    else if (spare < 0) hermes = 'Hermes Agent would need this to fit first.';
+    else if (blocked) hermes = 'Hermes Agent would need this to fit first.';
     return {
-      c, local, loaded, fit, value, max, segs, spare, hermes,
+      c, local, loaded, fit, value, max, segs, ok: !blocked, verdict, hermes,
       marker: max > 64000 ? (((64000 - 4096) / (max - 4096)) * 100).toFixed(1) + '%' : null,
     };
   });
@@ -233,16 +260,17 @@
     {:else if tab === 'search' && searching}
       <p class="muted">Searching Hugging Face…</p>
     {:else if tab === 'search' && !results}
-      <p class="muted">Search for a model by name, like “qwen3 8b”. Results that can’t run on TensorRT-LLM say why.</p>
+      <p class="muted">Search for a model by name, like “qwen3 8b”. GGUF repos run on llama.cpp; results that can’t run say why.</p>
     {:else if !items.length}
       <p class="muted">{tab === 'pc' ? 'No models downloaded yet. Pick one above.' : 'Nothing found.'}</p>
     {/if}
 
     <div class="grid">
-      {#each items as c, i (c.repo)}
-        <button class="model card" class:selected={c.repo === selRepo} aria-pressed={c.repo === selRepo}
+      {#each items as c, i (c.key)}
+        {@const sel = c.repo === selRepo && (!c.file || c.file === selFile)}
+        <button class="model card" class:selected={sel} aria-pressed={sel}
           in:fly={{ y: 24, delay: Math.min(i, 12) * 35, duration: 550, easing: backOut }}
-          onclick={(e) => select(c.repo, !!e.target.closest('.thumb'))}>
+          onclick={(e) => select(c.repo, !!e.target.closest('.thumb'), c.file ?? null)}>
           <span class="band" class:faded={c.faded}>
             <span class="thumb" title="Strengths and benchmarks"><Avatar repo={c.repo} size={36} /></span>
             <span class="eyebrow fam">{familyName(c.repo).toLowerCase()}</span>
@@ -315,7 +343,7 @@
                   <span><i style="background: {s.fill}" aria-hidden="true"></i>{s.label}<b class="num">{gb(s.bytes)}</b></span>
                 {/each}
               </div>
-              <p class="verdict">{d.spare >= 0 ? `Fits, with ${gb(d.spare)} to spare.` : `Needs ${gb(-d.spare)} more. Lower the context or close other GPU apps.`}</p>
+              <p class="verdict">{d.verdict}</p>
               <p class="muted small">{d.hermes}</p>
             </div>
           {/if}
@@ -327,7 +355,7 @@
               <button class="pill primary" onclick={() => chatWith(d.local.id)}>Chat with it</button>
               <button class="pill" disabled={busy} onclick={() => act(api.unload)}>Unload</button>
             {:else if d.local}
-              <button class="pill primary" disabled={busy || d.spare < 0} onclick={() => act(async () => { await api.load(d.local.id, d.value); chatWith(d.local.id); })}>Load</button>
+              <button class="pill primary" disabled={busy || !d.ok} onclick={() => act(async () => { await api.load(d.local.id, d.value); chatWith(d.local.id); })}>Load</button>
               {#if confirmDelete}
                 <button class="pill" disabled={busy} onclick={() => act(async () => { await api.deleteModel(d.local.id); selRepo = null; })}>Delete {gb(d.local.download_bytes)} from this PC</button>
               {:else}
@@ -335,12 +363,25 @@
               {/if}
             {:else if d.c.job}
               <button class="pill" disabled={busy} onclick={() => act(() => api.cancelDownload(d.c.job.id))}>Cancel download</button>
-            {:else if d.c.runnable && !detail.gated}
-              <button class="pill" class:primary={d.spare >= 0} disabled={busy} onclick={() => act(() => api.download(detail.repo))}>
-                {d.spare >= 0 ? `Download ${gb(detail.download_bytes)}` : 'Download anyway'}
+            {:else if d.c.runnable && !detail.gated && detail.status !== 'gguf'}
+              <button class="pill" class:primary={d.ok} disabled={busy} onclick={() => act(() => api.download(detail.repo))}>
+                {d.ok ? `Download ${gb(detail.download_bytes)}` : 'Download anyway'}
               </button>
             {/if}
           </div>
+
+          {#if quants}
+            <div class="variants">
+              <h3>{detail.file ? 'Other quants' : quants.length ? 'Pick a quant' : 'No GGUF files in this repo'}</h3>
+              {#each quants as qf (qf.file)}
+                <button class:current={qf.file === (detail.file ?? null)} onclick={() => select(detail.repo, aboutOpen, qf.file)}>
+                  <span class="num vq">{qf.quant}</span>
+                  <span class="vr">{qf.file}</span>
+                  <span class="muted vs">{localOf(detail.repo, qf.file) ? 'on this pc' : gb(qf.bytes)}</span>
+                </button>
+              {/each}
+            </div>
+          {/if}
 
           <div class="about">
             <button class="about-toggle" onclick={() => (aboutOpen = !aboutOpen)} aria-expanded={aboutOpen}>
@@ -398,7 +439,7 @@
                 <button onclick={() => select(v.repo)}>
                   <span class="num vq">{v.quant}</span>
                   <span class="vr">{v.repo}</span>
-                  <span class="muted vs">{v.status === 'no' ? 'Won’t run' : v.status === 'ok' ? 'Runs' : 'Check'}</span>
+                  <span class="muted vs">{v.status === 'no' ? 'Won’t run' : v.status === 'ok' ? 'Runs' : v.status === 'gguf' ? 'llama.cpp' : 'Check'}</span>
                 </button>
               {/each}
             </div>
@@ -503,7 +544,7 @@
     display: flex; align-items: center; gap: var(--sp-3); min-height: var(--control); padding: var(--sp-2) var(--sp-3);
     border-radius: var(--r-sm); background: var(--surface-2); text-align: left; transition: background-color 0.2s;
   }
-  .variants button:hover { background: var(--line); }
+  .variants button:hover, .variants button.current { background: var(--line); }
   .vq { font-size: 13px; font-weight: 500; min-width: 64px; }
   .vr { flex: 1; min-width: 0; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .vs { font-size: 12px; }

@@ -25,7 +25,9 @@ export const api = {
   search: (text) => req('/manage/search?q=' + q(text)),
   variants: (repo) => req('/manage/variants?repo=' + q(repo)),
   inspect: (repo) => req('/manage/inspect?repo=' + q(repo)),
-  download: (repo) => post('/manage/downloads', { repo }),
+  ggufFiles: (repo) => req('/manage/gguf?repo=' + q(repo)),
+  ggufFit: (repo, file) => req('/manage/gguf?repo=' + q(repo) + '&file=' + q(file)),
+  download: (repo, file) => post('/manage/downloads', { repo, file }), // file: a .gguf, run on llama.cpp
   cancelDownload: (id) => req('/manage/downloads/' + q(id), { method: 'DELETE' }),
   deleteModel: (id) => req('/manage/library/' + q(id), { method: 'DELETE' }),
   load: (model, context) => post('/manage/load', { model, context }),

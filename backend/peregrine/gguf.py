@@ -148,8 +148,8 @@ def fit(info: dict, budget: int, ram: int, overhead: int, ctx: int | None = None
     """Context and placement for one load. budget: free VRAM bytes; ram: system RAM the CPU experts may use.
     ctx None: the largest of 64K and the model's max that fits. The KV cache stays on the GPU."""
     from . import DEFAULT_CONTEXT, HERMES_MIN_CONTEXT
-    dense = info["total"] - sum(info["experts"])
-    room = budget - overhead - dense - info["kv_swa"] * (info["window"] + 512)
+    gpu_min = info["total"] - sum(info["experts"]) + info["kv_swa"] * (info["window"] + 512)  # dense weights + SWA cache
+    room = budget - overhead - gpu_min
     max_ctx = min(info["context_max"], room // info["kv_full"]) if info["kv_full"] else info["context_max"]
     max_ctx = max(int(max_ctx), 0)
     default = min(max_ctx, DEFAULT_CONTEXT)
@@ -158,6 +158,7 @@ def fit(info: dict, budget: int, ram: int, overhead: int, ctx: int | None = None
     out = {"max_context": max_ctx, "default_context": default, "model_max": info["context_max"],
            "kv_bytes_per_token": info["kv_full"], "weights_bytes": info["total"], "budget_bytes": budget,
            "overhead_bytes": overhead, "cpu_layers": [], "cpu_bytes": 0, "fits": False,
+           "gpu_min_bytes": gpu_min, "ram_bytes": ram,
            "hermes_ready": default >= HERMES_MIN_CONTEXT, "reason": None}
     try:
         layers = plan(info, budget - overhead - info["kv_full"] * want - info["kv_swa"] * (info["window"] + 512))

@@ -129,6 +129,11 @@ def test_gguf_shards_and_fit():
     assert f["fits"] and f["default_context"] == 65536 and f["cpu_layers"] == [0, 3]  # single-pass layers go first
     assert not gguf.fit(info, budget=9 * G, ram=G, overhead=G)["fits"]  # experts don't fit in RAM either
     assert not gguf.fit(info, budget=3 * G, ram=99 * G, overhead=G)["fits"]  # dense part alone overflows
+    assert f["gpu_min_bytes"] == 2 * G and f["ram_bytes"] == 8 * G  # the app's memory bar splits on these
+    assert hub.gguf_quant("unsloth/Q3/Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf") == "UD-IQ3_XXS"
+    from types import SimpleNamespace as NS
+    q = hub._quick(NS(id="a/b-GGUF", tags=["gguf"], config=None, safetensors=None), 12.0, 16 * G)
+    assert q["status"] == "gguf" and q["quant"] == "GGUF"
 
 
 if __name__ == "__main__":

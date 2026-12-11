@@ -423,8 +423,10 @@ def _quick(m, cc: float, budget_bytes: int) -> dict:
     min_bytes = (getattr(st, "total", 0) or 0) // 2 if st else 0  # nothing ships below 4 bits per weight
     quant = method.upper() or next((t.upper() for t in ("nvfp4", "mxfp4", "fp8") if t in tags), None) or ("?" if quantized else "BF16")
     status, reason = "check", None
-    if "mlx" in tags or not st:
-        status, reason = "no", "No safetensors weights TensorRT-LLM can read (GGUF and MLX are LM Studio's formats)."
+    if "gguf" in tags and not st:
+        status, quant = "gguf", "GGUF"  # llama.cpp: the app lists the quants, inspect_gguf() fits one
+    elif "mlx" in tags or not st:
+        status, reason = "no", "No safetensors or GGUF weights (MLX and PyTorch-only repos don't run here)."
     elif not arch:
         pass
     elif arch not in supported_archs():
@@ -448,8 +450,11 @@ def _quick(m, cc: float, budget_bytes: int) -> dict:
 def search(query: str, cc: float, budget_bytes: int, limit: int = 30) -> list[dict]:
     from huggingface_hub import HfApi
 
-    models = HfApi().list_models(search=query, filter=["safetensors"], sort="downloads", limit=limit, expand=EXPAND)
-    return [_quick(m, cc, budget_bytes) for m in models]
+    api = HfApi()
+    found = {m.id: m for f in ("safetensors", "gguf")
+             for m in api.list_models(search=query, filter=[f], sort="downloads", limit=limit, expand=EXPAND)}
+    top = sorted(found.values(), key=lambda m: -(getattr(m, "downloads", 0) or 0))[:limit]
+    return [_quick(m, cc, budget_bytes) for m in top]
 
 
 def variants(base: str, cc: float, budget_bytes: int) -> list[dict]:
@@ -459,7 +464,7 @@ def variants(base: str, cc: float, budget_bytes: int) -> list[dict]:
     api = HfApi()
     found = [api.model_info(base, expand=EXPAND)]
     found += api.list_models(filter=[f"base_model:quantized:{base}"], sort="downloads", limit=60, expand=EXPAND)
-    order = {"ok": 0, "check": 1, "no": 2}
+    order = {"ok": 0, "check": 1, "gguf": 2, "no": 3}
     return sorted((_quick(m, cc, budget_bytes) for m in found), key=lambda r: (order[r["status"]], -(r["downloads"] or 0)))
 
 
@@ -527,6 +532,11 @@ def shards(files: dict, file: str) -> list[str]:
     return [f"{file[:-20]}-{i:05d}-of-{n:05d}.gguf" for i in range(1, n + 1)]
 
 
+def gguf_quant(file: str) -> str:
+    """'Inkling-2-Mini-UD-Q4_K_XL.gguf' -> 'UD-Q4_K_XL'."""
+    return re.sub(r"(?i)^.*?[-.]((?:UD-)?I?Q\d\w*?|BF16|F16|MXFP4\w*?)(-\d{5}-of-\d{5})?\.gguf$", r"\1", file.rsplit("/", 1)[-1])
+
+
 def gguf_files(repo: str) -> list[dict]:
     """Quants in a GGUF repo, a split one listed once by its first part, with the size of all parts."""
     files = remote(repo)["files"]
@@ -537,7 +547,7 @@ def gguf_files(repo: str) -> list[dict]:
             continue
         if SHARD.search(f) and not f.endswith("-00001-of-" + f[-10:]):
             continue
-        out.append({"file": f, "bytes": sum(files.get(p, 0) for p in shards(files, f))})
+        out.append({"file": f, "quant": gguf_quant(f), "bytes":sum(files.get(p, 0) for p in shards(files, f))})
     return sorted(out, key=lambda x: x["bytes"])
 
 
@@ -561,7 +571,7 @@ def inspect_gguf(repo: str, file: str, budget_bytes: int) -> dict:
     f = gguf.fit(info, budget_bytes, ram(), LLAMA_OVERHEAD + launch["draft_bytes"])
     return {"repo": r["repo"], "sha": r["sha"], "file": file, "parts": parts, "engine": "llama", "ok": f["fits"], "reason": f["reason"],
             "warning": None, "arch": info["arch"], "model_type": info["arch"],
-            "quant": re.sub(r"(?i)^.*?[-.]((?:UD-)?I?Q\d\w*?|BF16|F16|MXFP4\w*?)(-\d{5}-of-\d{5})?\.gguf$", r"\1", file.rsplit("/", 1)[-1]), "kv_quant": "Q8_0",
+            "quant": gguf_quant(file), "kv_quant": "Q8_0",
             "license": r["license"], "gated": r["gated"], "downloads": r["downloads"], "likes": r["likes"], "base": r["base"],
             "download_bytes": sum(r["files"][p] for p in parts), "weights_bytes": info["file_bytes"], "launch": launch, "gguf": info, "fit": f}
 
