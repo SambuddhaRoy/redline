@@ -32,3 +32,9 @@ export function saveThreads(threads) {
   const json = JSON.stringify(threads);
   return inApp ? invoke('save_threads', { json }) : Promise.resolve(localStorage.setItem('threads', json));
 }
+
+// Phone remote: Redline runs remote/bridge.mjs; the pairing code lives in ~/.redline-remote.json.
+export const phoneStatus = () =>
+  inApp ? invoke('phone_status') : Promise.resolve({ up: true, code: 'k7m2qx9a', port: 47820, log: '' });
+export const getBackground = () => (inApp ? invoke('get_background') : Promise.resolve(false));
+export const setBackground = (on) => (inApp ? invoke('set_background', { on }) : Promise.resolve());

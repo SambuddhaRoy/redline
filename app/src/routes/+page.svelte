@@ -15,6 +15,7 @@
   import Threads from '$lib/Threads.svelte';
   import Library from '$lib/Library.svelte';
   import Hermes from '$lib/Hermes.svelte';
+  import Phone from '$lib/Phone.svelte';
 
   initThreads();
 
@@ -50,6 +51,7 @@
         {:else if app.screen === 'threads'}<Threads />
         {:else if app.screen === 'models'}<Library />
         {:else if app.screen === 'hermes'}<main class="page"><Hermes /></main>
+        {:else if app.screen === 'phone'}<main class="page"><Phone /></main>
         {/if}
       </div>
     {/key}

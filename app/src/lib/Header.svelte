@@ -3,7 +3,7 @@
   import { app, setTheme } from './app.svelte.js';
   import { update, installUpdate } from './updater.svelte.js';
 
-  const screens = [['chat', 'chat'], ['threads', 'threads'], ['models', 'models'], ['hermes', 'hermes']];
+  const screens = [['chat', 'chat'], ['threads', 'threads'], ['models', 'models'], ['hermes', 'hermes'], ['phone', 'phone']];
   const themes = [['system', 'auto'], ['light', 'light'], ['dark', 'dark']];
 </script>
 

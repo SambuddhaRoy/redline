@@ -120,13 +120,9 @@ or `/model custom:peregrine:<model id>` inside a session. Hermes Agent warns tha
 
 ## Phone remote
 
-`mobile/` is an Android app for driving coding agents on this PC from a phone: OpenCode, Hermes Agent, or anything else that speaks the [Agent Client Protocol](https://agentclientprotocol.com). On the PC, run the bridge (Node, no dependencies):
+`mobile/` is an Android app for driving coding agents on this PC from a phone: OpenCode, Hermes Agent, or anything else that speaks the [Agent Client Protocol](https://agentclientprotocol.com). The PC side is a small bridge, `remote/bridge.mjs`. Redline starts it with the system's Node (18+, not bundled) and stops it on quit; the **phone** screen shows the pairing code (kept in `~/.redline-remote.json`) and whether the bridge is up. Without Redline, run it by hand with `node remote/bridge.mjs`. If one is already running, the one Redline starts sees the port taken and exits. Windows asks once whether Node may accept connections on private networks; allow it.
 
-```
-node remote/bridge.mjs
-```
-
-It prints the PC's addresses and a pairing code (kept in `~/.redline-remote.json`). Windows asks once whether Node may accept connections on private networks; allow it.
+"Run in the background" on the phone screen adds Redline to your sign-in startup list (`HKCU\...\Run`, with `--background`). Redline then starts in the tray with no window, and closing the window hides it there instead of quitting; quit from the tray icon. The engine starts too, but loads a model only when the first request names one, so the GPU stays free until the phone uses it. Opening Redline while it's in the tray brings up that copy instead of starting a second one.
 
 Pairing: open the app on the same Wi-Fi. It finds the PC by UDP broadcast on port 47820 (the reply carries the PC's name and addresses, never the code), so you only type the code, once. The app saves every address the PC reports: its LAN addresses, plus its Tailscale IP and MagicDNS name when Tailscale is running. On launch, and whenever the current address stops answering, it tries them all at once and keeps the first that answers. If none answer it broadcasts again, in case DHCP moved the PC. Leaving the house is then just a matter of turning Tailscale on.
 

@@ -7,7 +7,7 @@ const savedTheme = () => {
 };
 
 export const app = $state({
-  screen: 'setup', // setup | chat | threads | models | hermes
+  screen: 'setup', // setup | chat | threads | models | hermes | phone
   theme: savedTheme(),
   status: null, // GET /manage/status, refreshed while the app runs
   online: false,
