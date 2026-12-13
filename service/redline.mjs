@@ -1,0 +1,127 @@
+// Redline service: `node service/redline.mjs`. No dependencies beyond Node 22.
+//   http://127.0.0.1:47800/v1    OpenAI-compatible API for OpenCode, Hermes and anything else; loads models on demand
+//   http://127.0.0.1:47800/api   management for the desktop app: models, downloads, settings, connections
+//   0.0.0.0:47820 (+ UDP)        phone bridge, guarded by a pairing code
+import { createServer, request as httpRequest } from 'node:http';
+import { ENGINE_PORT, PORT, modelSettings, saveModelSettings } from './config.mjs';
+import * as connect from './connect.mjs';
+import { engine, ensure, gpu, installLlama, llama, load, record, shutdown, unload } from './engine.mjs';
+import { cancel, download, downloads, fit, library, quants, remove, search } from './hub.mjs';
+import { phoneInfo, startPhone } from './phone.mjs';
+
+const VERSION = '1.0.0';
+// The desktop app's webview, and Vite while working on its UI. Other web pages get no access: a page in your
+// browser could otherwise delete models or rewrite your OpenCode config.
+const ORIGINS = new Set(['http://tauri.localhost', 'tauri://localhost', 'http://localhost:1420']);
+
+const status = () => {
+  const g = gpu();
+  return { version: VERSION, gpu: g, engine, llama, downloads: [...downloads.values()].map(({ abort, ...d }) => d) };
+};
+
+const send = (res, code, body) => {
+  res.writeHead(code, { 'Content-Type': 'application/json' });
+  res.end(JSON.stringify(body));
+};
+const body = (req) => new Promise((ok, fail) => {
+  let s = '';
+  req.on('data', (c) => (s += c));
+  req.on('end', () => { try { ok(s ? JSON.parse(s) : {}); } catch { fail(new Error('Request body must be JSON.')); } });
+});
+const oaiError = (res, code, message) => send(res, code, { error: { message, type: code < 500 ? 'invalid_request_error' : 'server_error', code } });
+
+/** /v1: load the model the request names, then stream llama-server's answer back untouched. */
+async function proxy(req, res, path) {
+  let b;
+  try { b = req.method === 'POST' ? await body(req) : null; } catch (e) { return oaiError(res, 400, e.message); }
+  try {
+    const id = await ensure(b?.model ?? engine.model ?? library()[0]?.id);
+    if (b) {
+      b.model = id;
+      // llama-server leaves reasoning_effort out of the chat template; templates that read it (Inkling, gpt-oss) get it here
+      if (b.reasoning_effort) b.chat_template_kwargs = { reasoning_effort: b.reasoning_effort, ...b.chat_template_kwargs };
+    }
+  } catch (e) {
+    return oaiError(res, /No downloaded/.test(e.message) ? 404 : 503, e.message);
+  }
+  const data = b && Buffer.from(JSON.stringify(b));
+  const up = httpRequest({ host: '127.0.0.1', port: ENGINE_PORT, path, method: req.method,
+    headers: { 'Content-Type': 'application/json', ...(data && { 'Content-Length': data.length }) } }, (r) => {
+    res.writeHead(r.statusCode, r.headers);
+    let tail = '';
+    r.on('data', (c) => { tail = (tail + c).slice(-8192); });
+    r.on('end', () => { // llama-server puts per-request timings in its last chunk
+      const m = tail.match(/"timings":(\{[^}]*\})/);
+      if (m) try { record(JSON.parse(m[1])); } catch { /* cut mid-object */ }
+    });
+    r.pipe(res);
+  });
+  up.on('error', (e) => (res.headersSent ? res.destroy() : oaiError(res, 503, `The engine isn't answering: ${e.message}`)));
+  req.on('close', () => { if (!res.writableEnded) up.destroy(); }); // client hung up: stop generating
+  up.end(data);
+}
+
+const routes = {
+  'GET /api/status': () => status(),
+  'GET /api/library': () => library().map((m) => ({ ...m, settings: modelSettings(m.id), fit: fit(m.bytes, gpu()), loaded: engine.model === m.id })),
+  'DELETE /api/library/:id': async ({ id }) => { if (engine.model === id) await unload(); remove(id); },
+  'POST /api/load': ({ b }) => { load(b.id).catch(() => {}); return engine; }, // progress shows in /api/status
+  'POST /api/unload': () => unload(),
+  'GET /api/search': ({ q }) => search(q.get('q') ?? ''),
+  'GET /api/quants': ({ q }) => quants(q.get('repo'), gpu()),
+  'POST /api/downloads': async ({ b }) => { const { abort, ...j } = await download(b.repo, b.file); return j; },
+  'DELETE /api/downloads/:id': ({ id }) => cancel(id),
+  'PUT /api/settings/:id': ({ id, b }) => saveModelSettings(id, b),
+  'POST /api/llama': () => { installLlama(); return llama; },
+  'GET /api/connect': () => connect.status(),
+  'POST /api/connect/opencode': () => connect.connectOpencode(),
+  'DELETE /api/connect/opencode': () => connect.disconnectOpencode(),
+  'POST /api/connect/hermes': () => connect.connectHermes(),
+  'DELETE /api/connect/hermes': () => connect.disconnectHermes(),
+  'GET /api/phone': () => phoneInfo(),
+};
+
+const server = createServer(async (req, res) => {
+  const origin = req.headers.origin;
+  if (origin && !ORIGINS.has(origin)) return send(res, 403, { error: 'Not from the Redline app.' });
+  if (origin) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    if (req.method === 'OPTIONS') return res.writeHead(204).end();
+  }
+  const url = new URL(req.url, 'http://x');
+  if (url.pathname === '/v1/models') {
+    return send(res, 200, { object: 'list', data: library().map((m) => {
+      const ctx = modelSettings(m.id).context; // Hermes reads the window from context_length
+      return { id: m.id, object: 'model', owned_by: m.repo.split('/')[0], created: Math.floor(m.downloaded_at / 1000),
+        context_length: ctx, max_model_len: ctx, loaded: engine.model === m.id };
+    }) });
+  }
+  if (url.pathname.startsWith('/v1/')) return proxy(req, res, url.pathname + url.search);
+  const parts = url.pathname.split('/');
+  const key = Object.keys(routes).find((k) => {
+    const [m, p] = k.split(' ');
+    const ps = p.split('/');
+    return m === req.method && ps.length === parts.length && ps.every((s, i) => s.startsWith(':') || s === parts[i]);
+  });
+  if (!key) return send(res, 404, { error: 'not found' });
+  try {
+    const b = ['POST', 'PUT'].includes(req.method) ? await body(req) : {};
+    const id = decodeURIComponent(parts[3] ?? '');
+    send(res, 200, (await routes[key]({ b, id, q: url.searchParams })) ?? { ok: true });
+  } catch (e) {
+    send(res, 400, { error: e.message });
+  }
+});
+
+server.on('error', (e) => {
+  console.log(e.code === 'EADDRINUSE' ? `Port ${PORT} is taken: Redline is probably running already.` : e.message);
+  process.exit(1);
+});
+server.listen(PORT, '127.0.0.1', () => {
+  console.log(`\n  redline ${VERSION}\n  api       http://127.0.0.1:${PORT}/v1`);
+  startPhone(status);
+  if (!llama.tag) installLlama();
+});
+for (const sig of ['SIGINT', 'SIGTERM', 'SIGBREAK']) process.on(sig, () => shutdown().finally(() => process.exit(0)));

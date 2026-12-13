@@ -1,76 +1,48 @@
-// App-wide state: which screen, theme, live backend status, chat threads.
-import { api, refreshAccent } from './api.js';
-import { loadThreads, saveThreads } from './shell.js';
-
-const savedTheme = () => {
-  try { return localStorage.getItem('theme') || 'system'; } catch { return 'system'; }
-};
+// App state and the client for the Redline service (service/redline.mjs on 127.0.0.1:47800).
+const BASE = 'http://127.0.0.1:47800';
+export const inApp = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 
 export const app = $state({
-  screen: 'setup', // setup | chat | threads | models | hermes | phone
-  theme: savedTheme(),
-  status: null, // GET /manage/status, refreshed while the app runs
-  online: false,
-  threads: [],
-  threadId: null,
-  queued: '', // a first message typed during setup, sent once the model is ready
+  screen: 'models', // models | settings | connect
+  theme: (() => { try { return localStorage.getItem('theme') || 'system'; } catch { return 'system'; } })(),
+  status: null, // GET /api/status, every 1.5 s
+  offline: false,
+  settingsFor: null, // model id the settings screen opens on
 });
+
+export async function api(path, method = 'GET', body) {
+  const r = await fetch(BASE + path, { method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body && JSON.stringify(body) });
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error ?? j.error?.message ?? `The service answered ${r.status}.`);
+  return j;
+}
+
+/** Tauri command, or null in a plain browser (UI work on `npm run dev`). */
+export async function shell(cmd, args) {
+  if (!inApp) return null;
+  const { invoke } = await import('@tauri-apps/api/core');
+  return invoke(cmd, args);
+}
 
 export function setTheme(t) {
   app.theme = t;
   document.documentElement.dataset.theme = t;
   try { localStorage.setItem('theme', t); } catch {}
-  refreshAccent(); // the same model reads differently on black and on white
 }
 
-let timer;
-export function startPolling() {
-  if (timer) return;
+export function poll() {
   const tick = async () => {
     try {
-      app.status = await api.status();
-      app.online = true;
+      app.status = await api('/api/status');
+      app.offline = false;
     } catch {
-      app.online = false;
+      app.offline = true;
     }
   };
   tick();
-  timer = setInterval(tick, 1500);
+  setInterval(tick, 1500);
 }
 
-/** Resolves once the gateway answers, or rejects after `ms`. */
-export async function waitOnline(ms = 120000) {
-  startPolling();
-  const end = Date.now() + ms;
-  while (Date.now() < end) {
-    try {
-      app.status = await api.status();
-      app.online = true;
-      return;
-    } catch {
-      await new Promise((r) => setTimeout(r, 1000));
-    }
-  }
-  throw new Error("The Peregrine engine didn't start. Close Redline and open it again; setup repairs what it can.");
-}
-
-export async function initThreads() {
-  app.threads = await loadThreads();
-  app.threadId = app.threads[0]?.id ?? null;
-}
-
-let saveTimer;
-export function persist() {
-  clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => saveThreads($state.snapshot(app.threads)), 300);
-}
-
-export function newThread(model = null) {
-  const t = { id: crypto.randomUUID(), title: 'New thread', model, messages: [], updated: Date.now() };
-  app.threads.unshift(t);
-  app.threadId = t.id;
-  persist();
-  return app.threads[0]; // the reactive copy: edits to the raw `t` wouldn't redraw anything
-}
-
-export const currentThread = () => app.threads.find((t) => t.id === app.threadId) ?? null;
+export const gb = (b) => `${(b / 2 ** 30).toFixed(1)} GB`;
+export const fitText = { gpu: 'fits on the GPU', partial: 'part in system RAM, slower', 'too big': 'too big for this PC' };
+export const nameOf = (m) => m.repo.split('/').pop().replace(/-GGUF$/i, '');

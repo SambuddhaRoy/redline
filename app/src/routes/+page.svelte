@@ -1,78 +1,68 @@
 <script>
   import '@fontsource-variable/inter';
   import '@fontsource/ibm-plex-mono/400.css';
-  import '@fontsource/ibm-plex-mono/600.css';
-  import 'katex/dist/katex.min.css';
   import '$lib/tokens.css';
   import { fly } from 'svelte/transition';
   import { backOut } from 'svelte/easing';
-  import { app, initThreads } from '$lib/app.svelte.js';
-  import { setAccent } from '$lib/api.js';
-  import { checkForUpdate } from '$lib/updater.svelte.js';
-  import Header from '$lib/Header.svelte';
-  import Setup from '$lib/Setup.svelte';
-  import Chat from '$lib/Chat.svelte';
-  import Threads from '$lib/Threads.svelte';
-  import Library from '$lib/Library.svelte';
-  import Hermes from '$lib/Hermes.svelte';
-  import Phone from '$lib/Phone.svelte';
+  import { app, poll, setTheme, shell } from '$lib/app.svelte.js';
+  import { update, checkForUpdate, installUpdate } from '$lib/updater.svelte.js';
+  import Models from '$lib/Models.svelte';
+  import Settings from '$lib/Settings.svelte';
+  import Connect from '$lib/Connect.svelte';
 
-  initThreads();
+  poll();
+  setTimeout(checkForUpdate, 4000);
+  let serviceError = $state(null);
+  $effect(() => { if (app.offline) shell('service_error').then((e) => (serviceError = e)); });
 
-  // Nothing fails silently: any uncaught error shows in a bar at the bottom.
-  let crash = $state('');
-  const show = (m) => (crash = String(m?.stack ?? m?.message ?? m));
-  window.addEventListener('error', (e) => show(e.error ?? e.message));
-  window.addEventListener('unhandledrejection', (e) => show(e.reason));
-
-  // Chat, Models and Setup set the accent from the model in focus; elsewhere it follows the loaded model.
-  $effect(() => {
-    if (!['chat', 'models', 'setup'].includes(app.screen)) setAccent(app.status?.engine?.repo);
-  });
-
-  // Look for a new release once setup is behind us.
-  let checked = false;
-  $effect(() => {
-    if (app.screen !== 'setup' && !checked) {
-      checked = true;
-      setTimeout(checkForUpdate, 4000);
-    }
-  });
+  const screens = ['models', 'settings', 'connect'];
+  const themes = [['system', 'auto'], ['light', 'light'], ['dark', 'dark']];
 </script>
 
 <div class="app">
-  {#if app.screen === 'setup'}
-    <div class="screen scroll"><Setup /></div>
+  <header>
+    <nav class="segmented" aria-label="Main">
+      <span class="word">redline</span>
+      {#each screens as s}
+        <button aria-current={app.screen === s ? 'page' : undefined} onclick={() => (app.screen = s)}>{s}</button>
+      {/each}
+    </nav>
+    <div class="segmented right">
+      {#if update.version}
+        <button class="update" disabled={update.progress !== null} onclick={installUpdate} title={update.error || update.notes}>
+          {#if update.progress !== null}updating {Math.round(update.progress * 100)}%{:else if update.error}update failed, retry{:else}update to {update.version}{/if}
+        </button>
+      {/if}
+      {#each themes as [key, label]}
+        <button aria-pressed={app.theme === key} onclick={() => setTheme(key)}>{label}</button>
+      {/each}
+    </div>
+  </header>
+
+  {#if app.offline && !app.status}
+    <main class="down">
+      <h1 class="display">starting…</h1>
+      <p class="muted">{serviceError ?? 'Waiting for the Redline service on port 47800.'}</p>
+    </main>
   {:else}
-    <Header />
     {#key app.screen}
-      <div class="screen" class:scroll={app.screen !== 'chat'} in:fly={{ y: 16, duration: 450, easing: backOut }}>
-        {#if app.screen === 'chat'}<Chat />
-        {:else if app.screen === 'threads'}<Threads />
-        {:else if app.screen === 'models'}<Library />
-        {:else if app.screen === 'hermes'}<main class="page"><Hermes /></main>
-        {:else if app.screen === 'phone'}<main class="page"><Phone /></main>
-        {/if}
+      <div class="screen" in:fly={{ y: 16, duration: 450, easing: backOut }}>
+        {#if app.screen === 'models'}<Models />{:else if app.screen === 'settings'}<Settings />{:else}<Connect />{/if}
       </div>
     {/key}
-  {/if}
-  {#if crash}
-    <div class="crash" role="alert" in:fly={{ y: 40, duration: 500, easing: backOut }}>
-      <pre>{crash}</pre>
-      <button class="pill" onclick={() => (crash = '')}>Dismiss</button>
-    </div>
   {/if}
 </div>
 
 <style>
-  /* The window never scrolls; each screen scrolls inside itself, so the header and the chat's composer stay put. */
-  .app { height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
-  .screen { flex: 1; min-height: 0; }
-  .screen.scroll { overflow-y: auto; }
-  .crash {
-    position: fixed; left: var(--sp-4); right: var(--sp-4); bottom: calc(var(--dock) + var(--sp-4)); display: flex; gap: var(--sp-4);
-    align-items: flex-start; padding: var(--sp-4); border-radius: var(--r); background: var(--surface); z-index: 10;
-  }
-  .crash pre { flex: 1; margin: 0; font-size: 12px; white-space: pre-wrap; max-height: 160px; overflow: auto; }
-  .page { width: 100%; max-width: 1240px; margin: 0 auto; padding: var(--sp-7) var(--pad); }
+  .app { height: 100vh; display: flex; flex-direction: column; }
+  header { min-height: 56px; padding: 0 var(--pad); display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 var(--sp-5); }
+  nav, nav button { font-size: 26px; }
+  .word { font-size: 26px; font-weight: 400; margin-right: var(--sp-3); }
+  .right { font-size: 16px; }
+  .right button { font-size: 16px; }
+  .update { color: var(--accent) !important; }
+  .screen { flex: 1; min-height: 0; overflow-y: auto; }
+  .down { padding: var(--sp-7) var(--pad); display: flex; flex-direction: column; gap: var(--sp-4); }
+  .down h1 { margin: 0; font-size: clamp(64px, 8vw, 112px); }
+  .down p { margin: 0; max-width: 640px; line-height: 1.6; }
 </style>

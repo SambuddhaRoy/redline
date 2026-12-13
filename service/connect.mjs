@@ -1,0 +1,79 @@
+// Points OpenCode and Hermes Agent at Redline. Each gets one provider entry, `peregrine` (the name both configs
+// already use), listing the downloaded models; nothing else in their configs is touched.
+import { execFileSync } from 'node:child_process';
+import { copyFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { PORT, modelSettings } from './config.mjs';
+import { library } from './hub.mjs';
+
+const BASE_URL = `http://127.0.0.1:${PORT}/v1`;
+const OPENCODE = join(homedir(), '.config', 'opencode', 'opencode.json');
+const HERMES = join(process.env.LOCALAPPDATA ?? '', 'hermes', 'bin', 'hermes.exe');
+const MARKER = 'Redline (managed)'; // our Hermes entry's name; disconnect only removes an entry carrying it
+
+const run = (exe, args) => execFileSync(exe, args, { encoding: 'utf8', windowsHide: true, timeout: 60_000, stdio: ['ignore', 'pipe', 'pipe'] });
+const onPath = (cmd) => { try { run('where', [cmd]); return true; } catch { return false; } };
+
+function readOpencode() {
+  if (!existsSync(OPENCODE)) return {};
+  try { return JSON.parse(readFileSync(OPENCODE, 'utf8')); } catch { throw new Error(`${OPENCODE} isn't plain JSON (comments?); add the provider by hand.`); }
+}
+
+const hermesConfig = () => run(HERMES, ['config', 'path']).trim().split(/\r?\n/).pop().trim();
+
+export function status() {
+  const oc = existsSync(OPENCODE) ? readOpencode().provider?.peregrine : null;
+  let hermes = { installed: existsSync(HERMES), connected: false };
+  if (hermes.installed) {
+    try { hermes.connected = readFileSync(hermesConfig(), 'utf8').includes(MARKER); } catch { /* no config yet */ }
+  }
+  return {
+    url: BASE_URL,
+    opencode: { installed: onPath('opencode') || existsSync(OPENCODE), connected: oc?.options?.baseURL === BASE_URL, config: OPENCODE },
+    hermes: { ...hermes, use: 'hermes chat --provider peregrine' },
+  };
+}
+
+export function connectOpencode() {
+  const cfg = readOpencode();
+  if (existsSync(OPENCODE) && !existsSync(OPENCODE + '.bak-redline')) copyFileSync(OPENCODE, OPENCODE + '.bak-redline');
+  const old = cfg.provider?.peregrine?.models ?? {};
+  const models = Object.fromEntries(library().map((m) => [m.id, {
+    name: `${m.repo.split('/').pop().replace(/-GGUF$/i, '')} ${m.quant}`, tool_call: true, reasoning: true, temperature: true,
+    ...old[m.id], // keep options set by hand, like temperature or reasoningEffort
+    limit: { context: modelSettings(m.id).context, output: 16384 },
+  }]));
+  cfg.provider = { ...cfg.provider, peregrine: { name: 'Redline', npm: '@ai-sdk/openai-compatible',
+    options: { baseURL: BASE_URL, timeout: 1_200_000 }, models } }; // a long agent turn on a big prompt takes minutes
+  cfg.$schema ??= 'https://opencode.ai/config.json';
+  // default to a Redline model only if there's no default, or it's a Redline model that was deleted
+  const ids = Object.keys(models);
+  if (ids[0] && (!cfg.model || (cfg.model.startsWith('peregrine/') && !models[cfg.model.slice(10)]))) cfg.model = `peregrine/${ids[0]}`;
+  else if (!ids[0] && cfg.model?.startsWith('peregrine/')) delete cfg.model;
+  writeFileSync(OPENCODE, JSON.stringify(cfg, null, 2));
+}
+
+export function disconnectOpencode() {
+  const cfg = readOpencode();
+  if (!cfg.provider?.peregrine) return;
+  delete cfg.provider.peregrine;
+  if (cfg.model?.startsWith('peregrine/')) delete cfg.model;
+  writeFileSync(OPENCODE, JSON.stringify(cfg, null, 2));
+}
+
+export function connectHermes() {
+  if (!existsSync(HERMES)) throw new Error('Hermes Agent for Windows isn\'t installed.');
+  const models = library().filter((m) => modelSettings(m.id).context >= 64000); // Hermes refuses smaller windows
+  if (!models.length) throw new Error('Hermes needs a model with 64K of context or more.');
+  const path = hermesConfig();
+  if (existsSync(path) && !existsSync(path + '.bak-redline')) copyFileSync(path, path + '.bak-redline');
+  try { run(HERMES, ['config', 'unset', 'providers.peregrine']); } catch { /* wasn't there */ } // drops deleted models
+  const keys = [['name', MARKER], ['base_url', BASE_URL], ['default_model', models[0].id],
+    ...models.map((m) => [`models.${m.id}.context_length`, String(modelSettings(m.id).context)])];
+  for (const [k, v] of keys) run(HERMES, ['config', 'set', `providers.peregrine.${k}`, v]);
+}
+
+export function disconnectHermes() {
+  if (existsSync(HERMES) && status().hermes.connected) run(HERMES, ['config', 'unset', 'providers.peregrine']);
+}

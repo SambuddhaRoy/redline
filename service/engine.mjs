@@ -1,0 +1,158 @@
+// llama.cpp: installs the official Windows CUDA build and runs one llama-server at a time with Redline's tuned flags.
+import { execFileSync, spawn } from 'node:child_process';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { freemem } from 'node:os';
+import { join } from 'node:path';
+import { ENGINE_PORT, GiB, LLAMA, LOGS, fetchTo, modelSettings } from './config.mjs';
+import { library } from './hub.mjs';
+
+export const engine = { state: 'stopped', model: null, context: null, error: null, since: Date.now(), last_request: null };
+export const llama = { tag: null, installing: false, progress: 0, error: null };
+const log = []; // last lines of llama-server output, for errors
+let proc = null, queue = Promise.resolve(), pending = null;
+
+const CURRENT = join(LLAMA, 'current.txt');
+if (existsSync(CURRENT)) llama.tag = readFileSync(CURRENT, 'utf8').trim();
+const server = () => llama.tag && join(LLAMA, llama.tag, 'llama-server.exe');
+
+export function gpu() {
+  try {
+    const [name, total, used] = execFileSync('nvidia-smi', ['--query-gpu=name,memory.total,memory.used', '--format=csv,noheader,nounits'],
+      { encoding: 'utf8', windowsHide: true, timeout: 5000 }).split('\n')[0].split(',').map((s) => s.trim());
+    return { name, total_mib: +total, used_mib: +used, free_mib: total - used };
+  } catch { return null; }
+}
+
+/** Latest ggml-org release that has the Windows CUDA 13 build, plus the CUDA runtime DLLs it needs. */
+export async function installLlama() {
+  if (llama.installing) return;
+  Object.assign(llama, { installing: true, progress: 0, error: null });
+  try {
+    const rels = await (await fetch('https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=10', { headers: { 'User-Agent': 'redline' } })).json();
+    const rel = rels.find((r) => r.assets.some((a) => /^llama-b\d+-bin-win-cuda-13[\d.]*-x64\.zip$/.test(a.name)));
+    if (!rel) throw new Error("No Windows CUDA 13 build in llama.cpp's recent releases.");
+    const assets = rel.assets.filter((a) => /^(llama-b\d+|cudart-llama)-bin-win-cuda-13[\d.]*-x64\.zip$/.test(a.name));
+    const total = assets.reduce((n, a) => n + a.size, 0);
+    let got = 0;
+    const dir = join(LLAMA, rel.tag_name);
+    mkdirSync(dir, { recursive: true });
+    for (const a of assets) {
+      const zip = join(LLAMA, a.name);
+      await fetchTo(a.browser_download_url, zip, { onBytes: (n) => (llama.progress = (got += n) / total) });
+      // Windows' own bsdtar reads zip; a Git for Windows tar earlier on PATH would take C: for a remote host
+      execFileSync(join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'tar.exe'), ['-xf', zip, '-C', dir], { windowsHide: true });
+      rmSync(zip);
+    }
+    if (!existsSync(join(dir, 'llama-server.exe'))) throw new Error(`llama-server.exe isn't in ${rel.tag_name}'s zip.`);
+    writeFileSync(CURRENT, rel.tag_name);
+    const old = llama.tag;
+    llama.tag = rel.tag_name;
+    if (old && old !== rel.tag_name && !proc) rmSync(join(LLAMA, old), { recursive: true, force: true });
+  } catch (e) {
+    llama.error = e.message;
+  } finally {
+    llama.installing = false;
+  }
+}
+
+function flags(m, s, g) {
+  const a = ['-m', join(m.dir, m.file), '--host', '127.0.0.1', '--port', String(ENGINE_PORT), '--alias', m.id,
+    '-c', String(s.context), '-fa', 'auto', '--jinja', '--no-webui',
+    // Measured natively against bare llama-server (README), one change at a time. q8 KV: Inkling 757 -> 945 prefill,
+    // 43 -> 52 decode. ub 1024: +25-50% prefill; 2048 costs Inkling a fifth of its decode. Default fit target (1 GiB):
+    // at 256 MiB the Windows driver spills VRAM into shared memory and Qwen4 falls to 135/24 tok/s.
+    // No -ngl/-ot: --fit measures the real buffers and offloads from the back, which beat a static plan.
+    '-ctk', 'q8_0', '-ctv', 'q8_0', '-ub', '1024', '-b', '2048',
+    '-np', '1']; // one slot gets the whole window; OpenCode's parallel calls overflowed 4 slots sharing it
+  // Without mmap, CPU-side weights are repacked for the CPU kernels: Inkling prefill 308 -> 2,163 tok/s. On Windows that
+  // mode also commits a host copy of the whole file, and when RAM runs short the experts get paged to disk (decode
+  // 45 -> 17 tok/s), while mmap'd ones are just re-read (49 tok/s). So: no mmap only with room for the whole model.
+  if (m.bytes + 4 * GiB < freemem()) a.push('--load-mode', 'none');
+  // A model's own MTP head pays even with experts in RAM: Qwen4 decode 85 -> 92.5 tok/s at 2 drafts (3: 90), for a
+  // quarter of its prefill, which agent turns mostly skip thanks to the prompt cache. A separate drafter only when the
+  // whole model is on the GPU: with experts in RAM, verifying drafts drags more of them across (Inkling: 24 vs 31).
+  const onGpu = g && m.bytes + 3 * GiB < g.free_mib * 2 ** 20;
+  if (s.spec && (m.spec === 'draft-mtp' || (m.draft && onGpu))) {
+    a.push('--spec-type', m.spec, '--spec-draft-n-max', '2', '--spec-draft-sampling', 'probabilistic'); // agents sample at T > 0
+    if (m.spec !== 'draft-mtp') a.push('-md', join(m.dir, m.draft), '-ngld', 'all', '-ctkd', 'q8_0', '-ctvd', 'q8_0');
+  }
+  return [...a, ...s.extra.split(/\s+/).filter(Boolean)];
+}
+
+async function stop() {
+  const p = proc;
+  proc = null;
+  if (p && p.exitCode === null) {
+    const gone = new Promise((r) => p.once('exit', r));
+    try { execFileSync('taskkill', ['/PID', String(p.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }); } catch { /* already gone */ }
+    await gone;
+  }
+  Object.assign(engine, { state: 'stopped', model: null, context: null, error: null, since: Date.now() });
+}
+
+async function start(id) {
+  const m = library().find((x) => x.id === id);
+  if (!m) throw new Error(`No downloaded model '${id}'.`);
+  if (!server()) throw new Error('llama.cpp is still installing.');
+  const hadOne = !!proc;
+  await stop();
+  if (hadOne) await new Promise((r) => setTimeout(r, 1500)); // let the driver hand the old model's VRAM back
+  const s = modelSettings(id);
+  const args = flags(m, s, gpu());
+  log.length = 0;
+  appendFileSync(join(LOGS, 'engine.log'), `\n=== ${new Date().toISOString()} llama-server ${args.join(' ')}\n`);
+  const p = spawn(server(), args, { windowsHide: true });
+  proc = p;
+  Object.assign(engine, { state: 'starting', model: m.id, context: s.context, error: null, since: Date.now() });
+  const keep = (chunk) => {
+    const text = chunk.toString();
+    appendFileSync(join(LOGS, 'engine.log'), text);
+    log.push(...text.split(/\r?\n/).filter(Boolean));
+    log.splice(0, log.length - 60);
+  };
+  p.stdout.on('data', keep);
+  p.stderr.on('data', keep);
+  const exited = new Promise((r) => p.once('exit', r));
+  p.once('exit', (code) => {
+    if (proc !== p) return; // stopped on purpose
+    proc = null;
+    const why = log.filter((l) => /error|fail|out of memory/i.test(l)).slice(-6).join('\n') || log.slice(-6).join('\n');
+    Object.assign(engine, { state: 'error', error: `llama-server exited (${code}).\n${why}`, since: Date.now() });
+  });
+  for (;;) { // ready when /health answers 200; loading a 28 GB model from disk takes a while
+    const done = await Promise.race([exited.then(() => 'exit'), new Promise((r) => setTimeout(r, 1000))]);
+    if (done === 'exit' || proc !== p) break;
+    try {
+      if ((await fetch(`http://127.0.0.1:${ENGINE_PORT}/health`)).ok) {
+        Object.assign(engine, { state: 'ready', since: Date.now() });
+        break;
+      }
+    } catch { /* not listening yet */ }
+  }
+}
+
+/** Loads run one after another; a load asked for while the same model is loading waits for that one. */
+export function load(id) {
+  pending = id;
+  queue = queue.catch(() => {}).then(() => start(id)).finally(() => { if (pending === id) pending = null; });
+  return queue;
+}
+export function unload() {
+  queue = queue.catch(() => {}).then(stop);
+  return queue;
+}
+
+/** Makes the requested model ready, loading it on demand (like LM Studio's JIT loading). */
+export async function ensure(id) {
+  if (id && id !== pending && id !== engine.model) await load(id);
+  else await queue.catch(() => {});
+  if (engine.state !== 'ready') throw new Error(engine.error ?? (engine.model ? `${engine.model} isn't ready.` : 'No model is loaded.'));
+  return engine.model;
+}
+
+export function record(t) {
+  engine.last_request = { at: Date.now(), tokens_per_s: t.predicted_per_second ? +t.predicted_per_second.toFixed(1) : null,
+    prefill_per_s: t.prompt_per_second ? Math.round(t.prompt_per_second) : null, prompt_tokens: t.prompt_n, completion_tokens: t.predicted_n };
+}
+
+export const shutdown = () => stop();

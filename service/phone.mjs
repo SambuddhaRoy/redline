@@ -1,5 +1,5 @@
-// Redline remote bridge: lets the phone app drive coding harnesses (OpenCode, Hermes Agent, anything that speaks
-// the Agent Client Protocol) running on this PC. Zero dependencies: `node remote/bridge.mjs`.
+// Phone bridge: lets the phone app drive coding harnesses (OpenCode, Hermes Agent, anything that speaks the Agent
+// Client Protocol) running on this PC. Part of the Redline service; startPhone() opens it.
 //
 // The bridge is a pipe, not an ACP client. Each agent is one harness process (`opencode acp`, `hermes acp`);
 // the phone writes JSON-RPC lines to its stdin and reads its stdout as server-sent events. Both directions are
@@ -18,7 +18,6 @@ import { basename, dirname, join, parse, resolve } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 
 const CONFIG = join(homedir(), '.redline-remote.json');
-const GATEWAY = 'http://127.0.0.1:47800';
 const ABC = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; // no 0/O/1/I/L: it gets typed on a phone
 
 const defaults = {
@@ -138,11 +137,9 @@ const readBody = (req) => new Promise((ok, fail) => {
   req.on('data', (c) => { s += c; if (s.length > 4 << 20) req.destroy(); });
   req.on('end', () => { try { ok(s ? JSON.parse(s) : {}); } catch (e) { fail(e); } });
 });
-async function gateway(path) {
-  try { return await (await fetch(GATEWAY + path, { signal: AbortSignal.timeout(3000) })).json(); } catch { return null; }
-}
+let engineStatus = () => null;
 
-createServer(async (req, res) => {
+const server = createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x');
   const parts = url.pathname.split('/').filter(Boolean); // api, agents, :id, send|events
   if (parts[0] !== 'api') return json(res, 404, { error: 'not found' });
@@ -187,8 +184,8 @@ createServer(async (req, res) => {
     }
     if (parts[1] === 'redline') {
       // engine state and the last request's speed, for the phone's live readout
-      const s = await gateway('/manage/status');
-      return json(res, 200, { online: !!s, engine: s?.engine ?? null, gpu: s?.gpu ?? null });
+      const s = engineStatus();
+      return json(res, 200, { online: true, engine: s.engine, gpu: s.gpu });
     }
     if (parts[1] === 'agents' && parts.length === 2) {
       if (req.method === 'GET') return json(res, 200, [...agents.values()].map(summary));
@@ -226,18 +223,24 @@ createServer(async (req, res) => {
     if (!res.headersSent) json(res, 400, { error: e.code === 'ENOENT' ? 'Not found' : e.message });
     else res.destroy();
   }
-}).listen(cfg.port, process.env.REDLINE_REMOTE_HOST ?? cfg.host ?? '0.0.0.0', () => {
-  console.log(`\n  redline remote\n`);
-  for (const a of addresses()) console.log(`  address   ${a}:${cfg.port}`);
-  console.log(`  code      ${cfg.code}\n`);
-  console.log(`  harnesses ${harnesses.map((h) => `${h.name}${h.path ? '' : ' (not installed)'}`).join(', ')}\n`);
 });
 
-// ---------- discovery ----------
-const udp = createSocket({ type: 'udp4', reuseAddr: true });
-udp.on('message', (m, from) => {
-  if (m.toString() !== 'redline?') return;
-  udp.send(JSON.stringify({ redline: 1, host: hostname(), port: cfg.port, addresses: addresses() }), from.port, from.address);
-});
-udp.on('error', (e) => console.log(`  discovery off: ${e.message}`));
-udp.bind(DISCOVERY);
+export const phoneInfo = () => ({ code: cfg.code, port: cfg.port, addresses: addresses(), harnesses: harnesses.map((h) => ({ name: h.name, installed: !!h.path })) });
+
+/** Opens the bridge. status() gives the engine state and last speed for the phone's readout. */
+export function startPhone(status) {
+  engineStatus = status;
+  server.on('error', (e) => console.log(`  phone bridge off: ${e.message}`)); // e.g. a bridge started by hand holds the port
+  server.listen(cfg.port, process.env.REDLINE_REMOTE_HOST ?? cfg.host ?? '0.0.0.0', () => {
+    console.log(`  phone     port ${cfg.port}, code ${cfg.code}`);
+  });
+
+  // ---------- discovery ----------
+  const udp = createSocket({ type: 'udp4', reuseAddr: true });
+  udp.on('message', (m, from) => {
+    if (m.toString() !== 'redline?') return;
+    udp.send(JSON.stringify({ redline: 1, host: hostname(), port: cfg.port, addresses: addresses() }), from.port, from.address);
+  });
+  udp.on('error', (e) => console.log(`  discovery off: ${e.message}`));
+  udp.bind(DISCOVERY);
+}

@@ -1,0 +1,42 @@
+// Paths, ports and per-model settings, shared by the service's modules.
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync, createWriteStream } from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+
+export const HOME = process.env.REDLINE_HOME ?? join(homedir(), '.redline');
+export const MODELS = join(HOME, 'models');
+export const LLAMA = join(HOME, 'llama');
+export const LOGS = join(HOME, 'logs');
+export const PORT = Number(process.env.REDLINE_PORT ?? 47800); // OpenCode and Hermes point at http://127.0.0.1:47800/v1
+export const ENGINE_PORT = PORT + 1; // llama-server, never exposed
+export const MiB = 2 ** 20, GiB = 2 ** 30;
+export const DEFAULT_CONTEXT = 65536; // Hermes refuses less than 64K
+for (const d of [MODELS, LLAMA, LOGS]) mkdirSync(d, { recursive: true });
+
+const SETTINGS = join(HOME, 'settings.json');
+const settings = existsSync(SETTINGS) ? JSON.parse(readFileSync(SETTINGS, 'utf8')) : { models: {} };
+
+/** context: tokens; spec: speculative decoding when the model has a way to (MTP head or a drafter); extra: raw llama-server flags. */
+export const modelSettings = (id) => ({ context: DEFAULT_CONTEXT, spec: true, extra: '', ...settings.models[id] });
+export function saveModelSettings(id, patch) {
+  settings.models[id] = { ...settings.models[id], ...patch };
+  writeFileSync(SETTINGS, JSON.stringify(settings, null, 2));
+  return modelSettings(id);
+}
+
+/** Streams a URL to a file. Resumes from `<dest>.part` after an interruption; onBytes gets each chunk's size. */
+export async function fetchTo(url, dest, { onBytes = () => {}, signal } = {}) {
+  mkdirSync(dirname(dest), { recursive: true });
+  const part = dest + '.part';
+  const have = existsSync(part) ? statSync(part).size : 0;
+  const res = await fetch(url, { headers: { 'User-Agent': 'redline', ...(have && { Range: `bytes=${have}-` }) }, signal });
+  if (!res.ok) throw new Error(`${url} answered ${res.status}`);
+  const resumed = res.status === 206;
+  if (resumed) onBytes(have);
+  const body = Readable.fromWeb(res.body);
+  body.on('data', (c) => onBytes(c.length));
+  await pipeline(body, createWriteStream(part, { flags: resumed ? 'a' : 'w' }));
+  renameSync(part, dest);
+}

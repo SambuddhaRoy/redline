@@ -1,6 +1,6 @@
 // Updates from GitHub Releases (tauri-plugin-updater). The release's latest.json names the new installer and
 // its signature; the app refuses anything not signed with Redline's key.
-import { inApp, stopBackend } from './shell.js';
+import { inApp } from './app.svelte.js';
 
 export const update = $state({ version: null, notes: '', progress: null, error: '' });
 let pending = null; // the plugin's Update object (kept out of $state: it's a class instance)
@@ -33,7 +33,6 @@ export async function installUpdate() {
         update.progress = total ? got / total : null;
       }
     });
-    await stopBackend(); // free the GPU; the new version copies its backend into WSL when it starts
     await pending.install(); // the installer closes Redline, updates it in place and starts it again
     const { relaunch } = await import('@tauri-apps/plugin-process');
     await relaunch();
