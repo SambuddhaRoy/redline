@@ -108,7 +108,10 @@ export async function download(repo, file) {
   if (!(file in sizes)) throw new Error(`${file} isn't in ${repo}.`);
   // A DSpark drafter shipped in the repo (Inkling 2) speeds decoding up when the whole model fits on the GPU
   const draft = Object.keys(sizes).find((f) => /^dspark.*\.gguf$/i.test(f.split('/').pop())) ?? null;
-  const parts = [...shards(file), ...(draft ? [draft] : [])];
+  // The vision projector lets the model read images (screenshots, image files the agent opens). F16 runs on any GPU.
+  const projectors = Object.keys(sizes).filter((f) => /^mmproj.*\.gguf$/i.test(f)); // top level only; subfolders hold old builds
+  const mmproj = projectors.find((f) => /\bf16\b/i.test(f)) ?? projectors[0] ?? null;
+  const parts = [...shards(file), ...(draft ? [draft] : []), ...(mmproj ? [mmproj] : [])];
   const job = { id, repo, file, bytes: parts.reduce((n, p) => n + sizes[p], 0), done: 0, status: 'downloading', error: null, abort: new AbortController() };
   downloads.set(id, job);
   (async () => {
@@ -121,7 +124,7 @@ export async function download(repo, file) {
     const arch = meta['general.architecture'];
     const template = typeof meta['tokenizer.chat_template'] === 'string' ? meta['tokenizer.chat_template'] : '';
     writeFileSync(join(dir, 'model.json'), JSON.stringify({
-      id, repo, sha, file, quant: quantOf(file), bytes: shards(file).reduce((n, p) => n + sizes[p], 0), draft,
+      id, repo, sha, file, quant: quantOf(file), bytes: shards(file).reduce((n, p) => n + sizes[p], 0), draft, mmproj,
       spec: draft ? 'draft-dspark' : meta[`${arch}.nextn_predict_layers`] ? 'draft-mtp' : null,
       context_max: meta[`${arch}.context_length`] ?? 32768, tools: template.includes('tools'),
       downloaded_at: Date.now(),

@@ -1,9 +1,9 @@
 // Points OpenCode and Hermes Agent at Redline. Each gets one provider entry, `peregrine` (the name both configs
 // already use), listing the downloaded models; nothing else in their configs is touched.
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { PORT, modelSettings } from './config.mjs';
 import { library } from './hub.mjs';
 
@@ -43,6 +43,8 @@ export function connectOpencode() {
     name: `${m.repo.split('/').pop().replace(/-GGUF$/i, '')} ${m.quant}`, tool_call: true, reasoning: true, temperature: true,
     ...old[m.id], // keep options set by hand, like temperature or reasoningEffort
     limit: { context: modelSettings(m.id).context, output: 16384 },
+    // without a vision projector llama-server rejects images, so OpenCode mustn't send any
+    attachment: !!m.mmproj, modalities: { input: m.mmproj ? ['text', 'image'] : ['text'], output: ['text'] },
   }]));
   cfg.provider = { ...cfg.provider, peregrine: { name: 'Redline', npm: '@ai-sdk/openai-compatible',
     options: { baseURL: BASE_URL, timeout: 1_200_000 }, models } }; // a long agent turn on a big prompt takes minutes
@@ -51,6 +53,7 @@ export function connectOpencode() {
   const ids = Object.keys(models);
   if (ids[0] && (!cfg.model || (cfg.model.startsWith('peregrine/') && !models[cfg.model.slice(10)]))) cfg.model = `peregrine/${ids[0]}`;
   else if (!ids[0] && cfg.model?.startsWith('peregrine/')) delete cfg.model;
+  mkdirSync(dirname(OPENCODE), { recursive: true });
   writeFileSync(OPENCODE, JSON.stringify(cfg, null, 2));
 }
 

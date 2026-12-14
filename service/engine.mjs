@@ -76,6 +76,9 @@ function flags(m, s, g) {
     a.push('--spec-type', m.spec, '--spec-draft-n-max', '2', '--spec-draft-sampling', 'probabilistic'); // agents sample at T > 0
     if (m.spec !== 'draft-mtp') a.push('-md', join(m.dir, m.draft), '-ngld', 'all', '-ctkd', 'q8_0', '-ctvd', 'q8_0');
   }
+  // Vision projector on the GPU only when the whole model fits there; otherwise its VRAM would push experts to RAM and
+  // slow every token, for images agents send now and then. ponytail: unmeasured guess, benchmark both if images are common
+  if (m.mmproj) a.push('--mmproj', join(m.dir, m.mmproj), ...(onGpu ? [] : ['--no-mmproj-offload']));
   return [...a, ...s.extra.split(/\s+/).filter(Boolean)];
 }
 

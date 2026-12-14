@@ -9,7 +9,7 @@ import { engine, ensure, gpu, installLlama, llama, load, record, shutdown, unloa
 import { cancel, download, downloads, fit, library, quants, remove, search } from './hub.mjs';
 import { phoneInfo, startPhone } from './phone.mjs';
 
-const VERSION = '1.0.0';
+const VERSION = '1.0.1';
 // The desktop app's webview, and Vite while working on its UI. Other web pages get no access: a page in your
 // browser could otherwise delete models or rewrite your OpenCode config.
 const ORIGINS = new Set(['http://tauri.localhost', 'tauri://localhost', 'http://localhost:1420']);
@@ -123,5 +123,7 @@ server.listen(PORT, '127.0.0.1', () => {
   console.log(`\n  redline ${VERSION}\n  api       http://127.0.0.1:${PORT}/v1`);
   startPhone(status);
   if (!llama.tag) installLlama();
+  // models downloaded before 1.0.1 lack the vision projector; fetching them again only downloads the missing files
+  for (const m of library()) if (m.mmproj === undefined) download(m.repo, m.file).catch(() => {});
 });
 for (const sig of ['SIGINT', 'SIGTERM', 'SIGBREAK']) process.on(sig, () => shutdown().finally(() => process.exit(0)));

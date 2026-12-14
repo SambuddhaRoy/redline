@@ -19,7 +19,12 @@ const SETTINGS = join(HOME, 'settings.json');
 const settings = existsSync(SETTINGS) ? JSON.parse(readFileSync(SETTINGS, 'utf8')) : { models: {} };
 
 /** context: tokens; spec: speculative decoding when the model has a way to (MTP head or a drafter); extra: raw llama-server flags. */
-export const modelSettings = (id) => ({ context: DEFAULT_CONTEXT, spec: true, extra: '', ...settings.models[id] });
+export function modelSettings(id) {
+  const s = { context: DEFAULT_CONTEXT, spec: true, extra: '', ...settings.models[id] };
+  const manifest = join(MODELS, id, 'model.json'); // a model trained for 8K can't use the 64K default
+  if (existsSync(manifest)) s.context = Math.min(s.context, JSON.parse(readFileSync(manifest, 'utf8')).context_max ?? Infinity);
+  return s;
+}
 export function saveModelSettings(id, patch) {
   settings.models[id] = { ...settings.models[id], ...patch };
   writeFileSync(SETTINGS, JSON.stringify(settings, null, 2));
