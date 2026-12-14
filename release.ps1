@@ -39,5 +39,8 @@ $latest = [ordered]@{
 } | ConvertTo-Json -Depth 5
 [IO.File]::WriteAllText((Join-Path $dir 'latest.json'), $latest) # UTF-8 without a BOM; the updater's JSON parser rejects one
 
-& gh release create "v$v" $exe "$exe.sig" (Join-Path $dir 'latest.json') --repo $repo --title "Redline $v" --notes $Notes
+# Notes go through a file: PowerShell 5.1 splits an argument at its inner double quotes, and gh took the pieces for files
+$notesFile = Join-Path $dir 'notes.md'
+[IO.File]::WriteAllText($notesFile, $Notes)
+& gh release create "v$v" $exe "$exe.sig" (Join-Path $dir 'latest.json') --repo $repo --title "Redline $v" --notes-file $notesFile
 Check 'Publishing the release'
