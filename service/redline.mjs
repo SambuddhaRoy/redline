@@ -5,7 +5,7 @@
 import { createServer, request as httpRequest } from 'node:http';
 import { ENGINE_PORT, PORT, modelSettings, saveModelSettings } from './config.mjs';
 import * as connect from './connect.mjs';
-import { engine, ensure, gpu, installLlama, llama, load, record, shutdown, unload } from './engine.mjs';
+import { engine, ensure, gpu, installLlama, llama, load, record, shutdown, speeds, unload } from './engine.mjs';
 import { cancel, download, downloads, fit, library, quants, remove, search } from './hub.mjs';
 import { phoneInfo, startPhone } from './phone.mjs';
 
@@ -30,23 +30,57 @@ const body = (req) => new Promise((ok, fail) => {
 });
 const oaiError = (res, code, message) => send(res, code, { error: { message, type: code < 500 ? 'invalid_request_error' : 'server_error', code } });
 
+// Effort words a client may send, low to high. Templates accept different subsets (Qwen4: low, high, xhigh), and
+// llama-server refuses the rest, which failed OpenCode's "max" runs. The proxy learns each model's set from that refusal.
+const EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+const effortLevels = new Map(); // model id -> levels its template accepts
+function nearestEffort(want, levels) {
+  const w = EFFORTS.indexOf(want);
+  const known = levels.filter((l) => EFFORTS.includes(l));
+  if (w < 0 || !known.length || levels.includes(want)) return want;
+  return known.reduce((best, l) => { // closest; on a tie, the higher one
+    const d = Math.abs(EFFORTS.indexOf(l) - w), bd = Math.abs(EFFORTS.indexOf(best) - w);
+    return d < bd || (d === bd && EFFORTS.indexOf(l) > EFFORTS.indexOf(best)) ? l : best;
+  });
+}
+
+/** Claude's rule for thinking: keep it for the tool calls of the current request, drop it once the user speaks again.
+ *  Clients that send reasoning back (OpenCode with `interleaved`) would otherwise fill the window with old thoughts. */
+function trimReasoning(messages) {
+  if (!Array.isArray(messages)) return;
+  const lastUser = messages.findLastIndex((m) => m.role === 'user');
+  for (const m of messages.slice(0, lastUser)) if (m.role === 'assistant') { delete m.reasoning_content; delete m.reasoning; }
+}
+
 /** /v1: load the model the request names, then stream llama-server's answer back untouched. */
-async function proxy(req, res, path) {
-  let b;
-  try { b = req.method === 'POST' ? await body(req) : null; } catch (e) { return oaiError(res, 400, e.message); }
+async function proxy(req, res, path, b) {
+  if (b === undefined) try { b = req.method === 'POST' ? await body(req) : null; } catch (e) { return oaiError(res, 400, e.message); }
   try {
     const id = await ensure(b?.model ?? engine.model ?? library()[0]?.id);
     if (b) {
       b.model = id;
-      // llama-server leaves reasoning_effort out of the chat template; templates that read it (Inkling, gpt-oss) get it here
-      if (b.reasoning_effort) b.chat_template_kwargs = { reasoning_effort: b.reasoning_effort, ...b.chat_template_kwargs };
+      trimReasoning(b.messages);
+      if (b.reasoning_effort && effortLevels.has(id)) b.reasoning_effort = nearestEffort(b.reasoning_effort, effortLevels.get(id));
+      // older llama-server builds leave reasoning_effort out of the chat template; templates that read it get it here
+      if (b.reasoning_effort) b.chat_template_kwargs = { ...b.chat_template_kwargs, reasoning_effort: b.reasoning_effort };
     }
   } catch (e) {
     return oaiError(res, /No downloaded/.test(e.message) ? 404 : 503, e.message);
   }
   const data = b && Buffer.from(JSON.stringify(b));
   const up = httpRequest({ host: '127.0.0.1', port: ENGINE_PORT, path, method: req.method,
-    headers: { 'Content-Type': 'application/json', ...(data && { 'Content-Length': data.length }) } }, (r) => {
+    headers: { 'Content-Type': 'application/json', ...(data && { 'Content-Length': data.length }) } }, async (r) => {
+    if (r.statusCode === 400 && b?.reasoning_effort && !effortLevels.has(b.model)) {
+      let err = '';
+      for await (const c of r) err += c;
+      const m = err.match(/reasoning_effort \\?"[^"\\]+\\?" is not supported.*?supported levels: ([a-z, ]+)/);
+      if (m) {
+        effortLevels.set(b.model, m[1].split(/,\s*/).filter(Boolean));
+        return proxy(req, res, path, b); // once: the levels are known now
+      }
+      res.writeHead(r.statusCode, r.headers);
+      return res.end(err);
+    }
     res.writeHead(r.statusCode, r.headers);
     let tail = '';
     r.on('data', (c) => { tail = (tail + c).slice(-8192); });
@@ -63,15 +97,15 @@ async function proxy(req, res, path) {
 
 const routes = {
   'GET /api/status': () => status(),
-  'GET /api/library': () => library().map((m) => ({ ...m, settings: modelSettings(m.id), fit: fit(m.bytes, gpu()), loaded: engine.model === m.id })),
-  'DELETE /api/library/:id': async ({ id }) => { if (engine.model === id) await unload(); remove(id); },
+  'GET /api/library': () => library().map((m) => ({ ...m, settings: modelSettings(m.id), fit: fit(m.bytes, gpu()), speeds: speeds[m.id] ?? {}, loaded: engine.model === m.id })),
+  'DELETE /api/library/:id': async ({ id }) => { if (engine.model === id) await unload(); remove(id); connect.resync(); },
   'POST /api/load': ({ b }) => { load(b.id).catch(() => {}); return engine; }, // progress shows in /api/status
   'POST /api/unload': () => unload(),
   'GET /api/search': ({ q }) => search(q.get('q') ?? ''),
   'GET /api/quants': ({ q }) => quants(q.get('repo'), gpu()),
-  'POST /api/downloads': async ({ b }) => { const { abort, ...j } = await download(b.repo, b.file); return j; },
+  'POST /api/downloads': async ({ b }) => { const { abort, ...j } = await download(b.repo, b.file, connect.resync); return j; },
   'DELETE /api/downloads/:id': ({ id }) => cancel(id),
-  'PUT /api/settings/:id': ({ id, b }) => saveModelSettings(id, b),
+  'PUT /api/settings/:id': ({ id, b }) => { const s = saveModelSettings(id, b); connect.resync(); return s; },
   'POST /api/llama': () => { installLlama(); return llama; },
   'GET /api/connect': () => connect.status(),
   'POST /api/connect/opencode': () => connect.connectOpencode(),
@@ -124,6 +158,6 @@ server.listen(PORT, '127.0.0.1', () => {
   startPhone(status);
   if (!llama.tag) installLlama();
   // models downloaded before 1.0.1 lack the vision projector; fetching them again only downloads the missing files
-  for (const m of library()) if (m.mmproj === undefined) download(m.repo, m.file).catch(() => {});
+  for (const m of library()) if (m.mmproj === undefined) download(m.repo, m.file, connect.resync).catch(() => {});
 });
 for (const sig of ['SIGINT', 'SIGTERM', 'SIGBREAK']) process.on(sig, () => shutdown().finally(() => process.exit(0)));

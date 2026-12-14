@@ -29,7 +29,8 @@ Redline starts llama-server with flags measured on this machine, not the default
 - llama.cpp's own `--fit` places the layers, at its default 1 GiB of headroom. Don't lower it: at 256 MiB the Windows driver spills VRAM into shared system memory, and Qwen4 fell from 1,400/80 to 135/24 tok/s.
 - Speculative decoding: a model's own MTP head drafts 2 tokens. A separate DSpark drafter is used only when the whole model fits on the GPU; with experts in system RAM it slowed Inkling down.
 - When the whole model fits in free RAM, weights load without mmap, so llama.cpp repacks the CPU-side experts for its CPU kernels (Inkling prefill 308 -> 2,163 tok/s in one test). With less RAM free it keeps mmap: on Windows, no-mmap commits a copy of the whole file, and paging that copy to disk cut Inkling's generation to 17 tok/s.
-- `reasoning_effort` from the client reaches the chat template.
+- `reasoning_effort` from the client reaches the chat template. Templates accept different words (Qwen4 only `low`, `high`, `xhigh`), so when llama-server refuses one, Redline retries with the nearest the model accepts: `max` becomes `xhigh`, `medium` becomes `high`.
+- Reasoning works the way Claude's thinking does: the model keeps it for the tool calls of the current request and drops it once you send a new message. OpenCode sends it back, so the model doesn't lose its plan between tool calls, and the cached conversation still matches what the model wrote, so each tool call reads only the new tokens.
 
 Measured natively on an RTX 5070 Ti 16 GB, Ryzen 7 9700X, 31 GB RAM, llama.cpp b13171, 64K context, 13-17K-token prompts, 600 tokens out, the second of two runs. "Bare" is `llama-server -m <model> -c 65536 --jinja` with everything else at its defaults. Neither model fits in 16 GB, so part of each sits in system RAM.
 
@@ -57,6 +58,8 @@ Generation on MoE models bigger than the card is bound by system RAM bandwidth f
 
 Each model's settings screen sets context (16K to 256K, capped at what the model supports), speculative decoding on or off, and extra llama-server flags. Settings apply at the next load; "reload with these settings" applies them now.
 
+Context is the biggest speed setting. A bigger window needs a bigger KV cache in VRAM, and llama.cpp moves more of the model to system RAM to make room. Inkling generates about 46 tok/s at 64K and 22 at 256K; Qwen4 loses about a fifth going from 64K to 128K. The settings screen shows the speeds measured on your PC at each context you've used.
+
 ## Getting models
 
 Search Hugging Face from the models screen. Each repo lists its quants with their size and whether they fit: on the GPU, partly in system RAM (slower), or too big. Split GGUFs download as one model. A DSpark drafter in the same repo comes along automatically. So does the vision projector (`mmproj`, F16), which lets the model read screenshots and images the agent opens. It runs on the GPU when the whole model fits there, otherwise on the CPU, so it doesn't push more of the model out of VRAM. Connecting OpenCode marks which models take images, so it never sends one to a model that can't read it.
@@ -65,9 +68,9 @@ Model ids are the file name without the quant's shard suffix, lowercased: `Inkli
 
 ## Connecting the agents
 
-The connect screen does both with one click each, and "refresh models" after you download or delete one.
+The connect screen does both with one click each. After that Redline keeps them current: downloading or deleting a model, or changing its context, rewrites the connected configs.
 
-**OpenCode.** Adds a `peregrine` provider (named Redline) to `~/.config/opencode/opencode.json` with every downloaded model, its context and output limits, and keeps any options you set on a model by hand. It sets the default model only if you don't have one. The first connect backs the file up to `opencode.json.bak-redline`. Then pick `peregrine/<model id>` in OpenCode.
+**OpenCode.** Adds a `peregrine` provider (named Redline) to `~/.config/opencode/opencode.json` with every downloaded model, its context and output limits, and keeps any options you set on a model by hand. It sets the default model only if you don't have one. The first connect backs the file up to `opencode.json.bak-redline`. Then pick `peregrine/<model id>` in OpenCode. Each model's entry also says whether it reads images and gets an output limit of a quarter of its context (at most 32K), since OpenCode compacts the conversation at context minus output.
 
 **Hermes Agent** (the native Windows install). Writes `providers.peregrine` with every model that has 64K+ of context, Hermes's minimum, and touches nothing else in its config. Then:
 

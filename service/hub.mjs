@@ -101,7 +101,7 @@ export function ggufMeta(path) {
 // ---------- downloads ----------
 export const downloads = new Map(); // id -> { id, repo, file, bytes, done, status, error }
 
-export async function download(repo, file) {
+export async function download(repo, file, onDone = () => {}) {
   const id = modelId(file);
   if (downloads.get(id)?.status === 'downloading') return downloads.get(id);
   const { sha, sizes } = await repoInfo(repo);
@@ -130,6 +130,7 @@ export async function download(repo, file) {
       downloaded_at: Date.now(),
     }, null, 1));
     job.status = 'done';
+    onDone();
   })().catch((e) => Object.assign(job, { status: job.abort.signal.aborted ? 'cancelled' : 'error', error: e.message }));
   return job;
 }

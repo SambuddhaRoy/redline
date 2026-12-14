@@ -76,8 +76,8 @@ function flags(m, s, g) {
     a.push('--spec-type', m.spec, '--spec-draft-n-max', '2', '--spec-draft-sampling', 'probabilistic'); // agents sample at T > 0
     if (m.spec !== 'draft-mtp') a.push('-md', join(m.dir, m.draft), '-ngld', 'all', '-ctkd', 'q8_0', '-ctvd', 'q8_0');
   }
-  // Vision projector on the GPU only when the whole model fits there; otherwise its VRAM would push experts to RAM and
-  // slow every token, for images agents send now and then. ponytail: unmeasured guess, benchmark both if images are common
+  // Vision projector on the GPU only when the whole model fits there; otherwise its VRAM pushes experts to RAM and slows
+  // every token. Qwen4 at 128K: text 1,459/77 tok/s with it on the CPU vs 1,283/73 on the GPU; a screenshot took 15 s both ways.
   if (m.mmproj) a.push('--mmproj', join(m.dir, m.mmproj), ...(onGpu ? [] : ['--no-mmproj-offload']));
   return [...a, ...s.extra.split(/\s+/).filter(Boolean)];
 }
@@ -153,9 +153,19 @@ export async function ensure(id) {
   return engine.model;
 }
 
+// Speed per model and context size, from real requests: the settings screen shows what a bigger window costs
+// (Inkling: 50 tok/s at 64K, 20 at 256K, because the bigger KV cache pushes more of the model into system RAM).
+const SPEEDS = join(LOGS, 'speeds.json');
+export const speeds = existsSync(SPEEDS) ? JSON.parse(readFileSync(SPEEDS, 'utf8')) : {};
+
 export function record(t) {
   engine.last_request = { at: Date.now(), tokens_per_s: t.predicted_per_second ? +t.predicted_per_second.toFixed(1) : null,
     prefill_per_s: t.prompt_per_second ? Math.round(t.prompt_per_second) : null, prompt_tokens: t.prompt_n, completion_tokens: t.predicted_n };
+  if (!engine.model || !engine.context) return;
+  const s = ((speeds[engine.model] ??= {})[engine.context] ??= {});
+  if (t.predicted_n >= 200) s.generation = +t.predicted_per_second.toFixed(1); // short answers are mostly overhead
+  if (t.prompt_n >= 2000) s.prefill = Math.round(t.prompt_per_second);
+  writeFileSync(SPEEDS, JSON.stringify(speeds));
 }
 
 export const shutdown = () => stop();

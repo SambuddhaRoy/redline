@@ -51,10 +51,14 @@
           {/each}
         </div>
       </div>
+      {#if Object.keys(m.speeds ?? {}).length}
+        <p class="muted small">Measured on this PC: {Object.entries(m.speeds).sort((a, b) => a[0] - b[0])
+          .map(([c, s]) => `${c / 1024}K ${s.generation ?? '?'} tok/s` + (s.prefill ? ` (reads ${s.prefill.toLocaleString()} tok/s)` : '')).join(' · ')}</p>
+      {/if}
       {#if m.spec}
         <div class="row">
           <div><b>speculative decoding</b><p class="muted small">
-            {m.spec === 'draft-mtp' ? "Drafts 3 tokens ahead with the model's own MTP head, then checks them in one pass. Faster for coding, where most drafts are right."
+            {m.spec === 'draft-mtp' ? "Drafts 2 tokens ahead with the model's own MTP head, then checks them in one pass. Faster for coding, where most drafts are right."
               : 'Drafts tokens with the small DSpark model that came with it. Used only when the whole model fits on the GPU; otherwise it slows things down.'}
           </p></div>
           <button class="pill quiet" class:primary={!m.settings.spec} onclick={() => save({ spec: !m.settings.spec })}>{m.settings.spec ? 'on, turn off' : 'turn on'}</button>

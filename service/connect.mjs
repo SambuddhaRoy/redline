@@ -42,7 +42,11 @@ export function connectOpencode() {
   const models = Object.fromEntries(library().map((m) => [m.id, {
     name: `${m.repo.split('/').pop().replace(/-GGUF$/i, '')} ${m.quant}`, tool_call: true, reasoning: true, temperature: true,
     ...old[m.id], // keep options set by hand, like temperature or reasoningEffort
-    limit: { context: modelSettings(m.id).context, output: 16384 },
+    // 16K cut long high-effort answers short (13K seen); a quarter of the window keeps room for the conversation,
+    // since OpenCode compacts at context minus output
+    limit: { context: modelSettings(m.id).context, output: Math.min(32768, modelSettings(m.id).context / 4) },
+    // send each answer's reasoning back, so the model keeps its plan across the tool calls of one request
+    interleaved: { field: 'reasoning_content' },
     // without a vision projector llama-server rejects images, so OpenCode mustn't send any
     attachment: !!m.mmproj, modalities: { input: m.mmproj ? ['text', 'image'] : ['text'], output: ['text'] },
   }]));
@@ -55,6 +59,14 @@ export function connectOpencode() {
   else if (!ids[0] && cfg.model?.startsWith('peregrine/')) delete cfg.model;
   mkdirSync(dirname(OPENCODE), { recursive: true });
   writeFileSync(OPENCODE, JSON.stringify(cfg, null, 2));
+}
+
+/** Keeps connected harnesses in step with the library and settings: context sizes, deleted models, image support. */
+export function resync() {
+  // ponytail: Hermes's CLI runs synchronously and stalls the service a few seconds; make run() async if that bites
+  const s = status();
+  try { if (s.opencode.connected) connectOpencode(); } catch { /* config unreadable: the connect screen shows why */ }
+  try { if (s.hermes.connected) connectHermes(); } catch { /* same */ }
 }
 
 export function disconnectOpencode() {
