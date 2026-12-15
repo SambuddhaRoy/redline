@@ -1,4 +1,4 @@
-// Points OpenCode and Hermes Agent at Redline. Each gets one provider entry, `peregrine` (the name both configs
+// Points OpenCode, Cline and Hermes Agent at Redline. Each gets one provider entry, `peregrine` (the name both configs
 // already use), listing the downloaded models. OpenCode also gets Redline's guides: coding rules and a design skill.
 // Nothing else in their configs is touched.
 import { execFileSync } from 'node:child_process';
@@ -36,6 +36,7 @@ export function status() {
   return {
     url: BASE_URL,
     opencode: { installed: onPath('opencode') || existsSync(OPENCODE), connected: oc?.options?.baseURL === BASE_URL, config: OPENCODE },
+    cline: { installed: existsSync(join(homedir(), '.cline')), connected: clineConnected() },
     hermes: { ...hermes, use: 'hermes chat --provider peregrine' },
   };
 }
@@ -75,6 +76,7 @@ export function resync() {
   // ponytail: Hermes's CLI runs synchronously and stalls the service a few seconds; make run() async if that bites
   const s = status();
   try { if (s.opencode.connected) connectOpencode(); } catch { /* config unreadable: the connect screen shows why */ }
+  try { if (s.cline.connected) connectCline(); } catch { /* same */ }
   try { if (s.hermes.connected) connectHermes(); } catch { /* same */ }
 }
 
@@ -88,6 +90,57 @@ export function disconnectOpencode() {
     if (!cfg[k].length) delete cfg[k];
   }
   writeFileSync(OPENCODE, JSON.stringify(cfg, null, 2));
+}
+
+// Cline (desktop app and CLI) keeps custom providers in two files. Its own "add provider" form saves model ids only, so
+// it never learns the context size: no context meter, and its auto-compaction can't tell when to run.
+const CLINE = join(homedir(), '.cline', 'data', 'settings');
+const CLINE_MODELS = join(CLINE, 'models.json');
+const CLINE_PROVIDERS = join(CLINE, 'providers.json');
+const readJson = (path, empty) => {
+  if (!existsSync(path)) return empty;
+  try { return JSON.parse(readFileSync(path, 'utf8')); } catch { throw new Error(`${path} isn't valid JSON; fix it in Cline first.`); }
+};
+const clineConnected = () => { // a provider added in Cline's own form has no context sizes, so it doesn't count
+  const r = existsSync(CLINE_MODELS) && readJson(CLINE_MODELS, {}).providers?.redline;
+  return r?.provider?.baseUrl === BASE_URL && Object.values(r.models ?? {}).every((m) => m.contextWindow);
+};
+
+export function connectCline() {
+  const file = readJson(CLINE_MODELS, { version: 1, providers: {} });
+  if (existsSync(CLINE_MODELS) && !existsSync(CLINE_MODELS + '.bak-redline')) copyFileSync(CLINE_MODELS, CLINE_MODELS + '.bak-redline');
+  const old = file.providers.redline ?? {};
+  const lib = library();
+  const models = Object.fromEntries(lib.map((m) => {
+    const ctx = modelSettings(m.id).context;
+    return [m.id, { id: m.id, name: m.id, ...old.models?.[m.id], // keep a name or temperature set by hand
+      contextWindow: ctx, maxTokens: Math.min(32768, ctx / 4), supportsVision: !!m.mmproj, supportsReasoning: true }];
+  }));
+  const ids = Object.keys(models);
+  const def = models[old.provider?.defaultModelId] ? old.provider.defaultModelId : ids[0];
+  file.providers.redline = { ...old, provider: { ...old.provider, name: 'Redline', baseUrl: BASE_URL, defaultModelId: def,
+    capabilities: ['streaming', 'tools', 'reasoning', ...(lib.some((m) => m.mmproj) ? ['vision'] : [])] },
+  models, discoveredModelIds: [] };
+  mkdirSync(CLINE, { recursive: true });
+  writeFileSync(CLINE_MODELS, JSON.stringify(file, null, 2));
+  // the provider also needs a settings entry to be selectable; one made by hand is left alone
+  const p = readJson(CLINE_PROVIDERS, { version: 1, providers: {} });
+  const cur = p.providers.redline?.settings;
+  if (cur?.baseUrl === BASE_URL && models[cur.model]) return;
+  p.providers.redline = { ...p.providers.redline, settings: { ...cur, provider: 'redline', model: def, baseUrl: BASE_URL },
+    updatedAt: new Date().toISOString(), tokenSource: p.providers.redline?.tokenSource ?? 'manual' };
+  writeFileSync(CLINE_PROVIDERS, JSON.stringify(p, null, 2));
+}
+
+export function disconnectCline() {
+  const file = readJson(CLINE_MODELS, null);
+  if (file?.providers?.redline) { delete file.providers.redline; writeFileSync(CLINE_MODELS, JSON.stringify(file, null, 2)); }
+  const p = readJson(CLINE_PROVIDERS, null);
+  if (p?.providers?.redline) {
+    delete p.providers.redline;
+    if (p.lastUsedProvider === 'redline') delete p.lastUsedProvider;
+    writeFileSync(CLINE_PROVIDERS, JSON.stringify(p, null, 2));
+  }
 }
 
 export function connectHermes() {

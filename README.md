@@ -1,6 +1,6 @@
 # Redline
 
-Redline runs GGUF models on your NVIDIA GPU with llama.cpp, tuned for agent work, and hands them to OpenCode and Hermes Agent as an OpenAI-compatible API. A phone app drives those agents on the PC from anywhere.
+Redline runs GGUF models on your NVIDIA GPU with llama.cpp, tuned for agent work, and hands them to OpenCode, Cline and Hermes Agent as an OpenAI-compatible API. A phone app drives those agents on the PC from anywhere.
 
 - `service/`: the whole backend, one Node process with no dependencies (Node 22+). `node service/redline.mjs` runs it without the app.
 - `app/`: the desktop app (Tauri 2 + Svelte). It downloads models, sets them up and connects the agents. There's no chat in it; you chat in OpenCode, Hermes or the phone.
@@ -69,11 +69,13 @@ Model ids are the file name without the quant's shard suffix, lowercased: `Inkli
 
 ## Connecting the agents
 
-The connect screen does both with one click each. After that Redline keeps them current: downloading or deleting a model, or changing its context, rewrites the connected configs.
+The connect screen connects each with one click. After that Redline keeps them current: downloading or deleting a model, or changing its context, rewrites the connected configs.
 
 **OpenCode.** Adds a `peregrine` provider (named Redline) to `~/.config/opencode/opencode.json` with every downloaded model, its context and output limits, and keeps any options you set on a model by hand. It sets the default model only if you don't have one. The first connect backs the file up to `opencode.json.bak-redline`. Then pick `peregrine/<model id>` in OpenCode. Each model's entry also says whether it reads images and gets an output limit of a quarter of its context (at most 32K), since OpenCode compacts the conversation at context minus output.
 
 Connecting OpenCode also adds Redline's guides, in [service/guides](service/guides): short coding rules that every session gets (read before writing, check APIs instead of guessing, run the project's checks, review the diff), and a `frontend-design` skill the model loads for UI work. Left alone, open models design the average landing page: centered hero, three icon cards, purple gradient. The skill makes the model pick a direction from the subject before writing code, lists the patterns that mark AI-made design, and has it screenshot its page with headless Edge at desktop and phone widths, look at the screenshots and fix what's wrong. Asked for a landing page for a Kolkata bicycle repair shop, Qwen4 without the guides made a generic pill-button page whose sections stayed blank until scrolled into view; with them it built a shop rate card and live opening hours, with Bengali signage, and caught its own phone layout problem from a screenshot. The guides apply to every model in OpenCode, not just Redline's; disconnecting removes them.
+
+**Cline** (the desktop app and the CLI; both read `~/.cline/data/settings`). Writes a `redline` provider into `models.json` with every model's context window, output limit (a quarter of the context, at most 32K) and image support, and adds a matching entry to `providers.json` if there isn't one. Cline's own "add provider" form saves model ids only. Without a context window Cline shows no context meter, and its automatic compaction never knows when to run; `/compact` still works by hand. A Redline provider added by hand gets upgraded in place, keeping a name or temperature set on a model. The first connect backs `models.json` up to `models.json.bak-redline`. Cline reads these files at startup, so restart it after connecting.
 
 **Hermes Agent** (the native Windows install). Writes `providers.peregrine` with every model that has 64K+ of context, Hermes's minimum, and touches nothing else in its config. Then:
 

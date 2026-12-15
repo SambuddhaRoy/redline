@@ -33,7 +33,7 @@
       <button class="pill quiet" onclick={copy}>{copied ? 'copied' : 'copy'}</button>
     </p>
 
-    {#each [['opencode', 'OpenCode', 'Adds a provider named peregrine to your opencode.json with every downloaded model. Pick one with /models.'], ['hermes', 'Hermes Agent', 'Adds a provider named peregrine to Hermes for Windows. Models need 64K of context.']] as [key, name, what]}
+    {#each [['opencode', 'OpenCode', 'Adds a provider named peregrine to your opencode.json with every downloaded model. Pick one with /models.'], ['cline', 'Cline', 'Adds a provider named Redline to the Cline app and CLI, with each model\'s context size so Cline shows the context meter and compacts on time. Restart Cline after connecting.'], ['hermes', 'Hermes Agent', 'Adds a provider named peregrine to Hermes for Windows. Models need 64K of context.']] as [key, name, what]}
       {@const s = c[key]}
       <section class="row">
         <div>
