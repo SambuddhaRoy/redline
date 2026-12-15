@@ -1,43 +1,23 @@
-// Updates from GitHub Releases (tauri-plugin-updater). The release's latest.json names the new installer and
-// its signature; the app refuses anything not signed with Redline's key.
-import { inApp } from './app.svelte.js';
+// Updates come from GitHub Releases, signed with Redline's key. The app downloads them in the background and
+// installs once Redline is idle with this window closed (src-tauri/src/lib.rs); the header button installs now.
+import { inApp, shell } from './app.svelte.js';
 
-export const update = $state({ version: null, notes: '', progress: null, error: '' });
-let pending = null; // the plugin's Update object (kept out of $state: it's a class instance)
+export const update = $state({ version: null, installing: false, error: '' });
 
-export async function checkForUpdate() {
+export async function watchUpdates() {
   if (!inApp) return;
-  try {
-    const { check } = await import('@tauri-apps/plugin-updater');
-    pending = await check();
-    if (pending) {
-      update.version = pending.version;
-      update.notes = pending.body ?? '';
-    }
-  } catch {
-    // offline, or no release published yet: nothing to offer
-  }
+  const { listen } = await import('@tauri-apps/api/event');
+  listen('update-ready', (e) => (update.version = e.payload));
+  update.version ??= await shell('update_version');
 }
 
 export async function installUpdate() {
-  if (!pending) return;
-  let total = 0;
-  let got = 0;
+  update.installing = true;
   update.error = '';
-  update.progress = 0;
   try {
-    await pending.download((ev) => {
-      if (ev.event === 'Started') total = ev.data.contentLength ?? 0;
-      else if (ev.event === 'Progress') {
-        got += ev.data.chunkLength;
-        update.progress = total ? got / total : null;
-      }
-    });
-    await pending.install(); // the installer closes Redline, updates it in place and starts it again
-    const { relaunch } = await import('@tauri-apps/plugin-process');
-    await relaunch();
+    await shell('install_update'); // Redline closes here and the installer starts it again
   } catch (e) {
-    update.error = e?.message ?? String(e);
-    update.progress = null;
+    update.error = String(e);
+    update.installing = false;
   }
 }

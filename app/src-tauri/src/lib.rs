@@ -3,18 +3,24 @@
 //! Closing the window leaves everything running; Quit in the tray stops the service and frees the GPU.
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
+use std::io::{Read, Write};
+use std::net::TcpStream;
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, RunEvent, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, WindowEvent};
+use tauri_plugin_updater::{Update, UpdaterExt};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 
 #[derive(Default)]
 struct Service(Mutex<Option<Child>>, Mutex<Option<String>>); // the node process, or why it couldn't start
+#[derive(Default)]
+struct Pending(Mutex<Option<(Update, Vec<u8>)>>); // a downloaded, signature-checked update waiting to install
 
 /// The service ships as a resource; in `tauri dev` it sits in the repo.
 fn service_path(app: &AppHandle) -> PathBuf {
@@ -53,6 +59,85 @@ fn stop_service(app: &AppHandle) {
         let _ = Command::new("taskkill").args(["/PID", &child.id().to_string(), "/T", "/F"])
             .stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(CREATE_NO_WINDOW).status();
     }
+}
+
+/// GET on the local service; None when nothing answers. HTTP/1.0, so the service closes the connection when done.
+fn service_get(path: &str) -> Option<String> {
+    let mut s = TcpStream::connect_timeout(&"127.0.0.1:47800".parse().unwrap(), Duration::from_secs(2)).ok()?;
+    s.set_read_timeout(Some(Duration::from_secs(10))).ok()?;
+    s.write_all(format!("GET {path} HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n").as_bytes()).ok()?;
+    let mut out = String::new();
+    s.read_to_string(&mut out).ok()?;
+    Some(out)
+}
+
+/// Updating from 1.0.1 or older exits without stopping the service, which keeps the port and the GPU. A Redline
+/// service of another version can only be such a leftover, so stop it (and its llama-server) before starting ours.
+fn stop_stale_service() {
+    let Some(status) = service_get("/api/status") else { return };
+    if !status.contains("\"version\":\"") || status.contains(&format!("\"version\":\"{}\"", env!("CARGO_PKG_VERSION"))) {
+        return; // not Redline, or this version (a dev service)
+    }
+    let Ok(out) = Command::new("netstat").args(["-ano", "-p", "tcp"]).creation_flags(CREATE_NO_WINDOW).output() else { return };
+    let listing = String::from_utf8_lossy(&out.stdout);
+    let pid = listing.lines().map(|l| l.split_whitespace().collect::<Vec<_>>())
+        .find(|c| c.len() == 5 && c[1] == "127.0.0.1:47800" && c[3] == "LISTENING").map(|c| c[4].to_string());
+    if let Some(pid) = pid {
+        let _ = Command::new("taskkill").args(["/PID", &pid, "/T", "/F"])
+            .stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(CREATE_NO_WINDOW).status();
+        std::thread::sleep(Duration::from_secs(1)); // let Windows release the port
+    }
+}
+
+/// Checks GitHub at start and every 6 hours and downloads any update in the background. It installs once Redline
+/// is idle with its window closed, so it never restarts under an agent run or someone using the window; the
+/// header's button installs right away. The installer restarts Redline with the same arguments (--background stays).
+fn auto_update(app: AppHandle) {
+    if cfg!(debug_assertions) {
+        return; // `tauri dev` would install the release over the installed copy
+    }
+    std::thread::spawn(move || {
+        let mut checked: Option<Instant> = None;
+        loop {
+            std::thread::sleep(Duration::from_secs(60));
+            let ready = app.state::<Pending>().0.lock().unwrap().is_some();
+            if !ready && checked.is_none_or(|t| t.elapsed() > Duration::from_secs(6 * 3600)) {
+                checked = Some(Instant::now());
+                if let Some(version) = tauri::async_runtime::block_on(fetch_update(&app)) {
+                    let _ = app.emit("update-ready", version);
+                }
+                continue;
+            }
+            let open = app.get_webview_window("main").and_then(|w| w.is_visible().ok()).unwrap_or(false);
+            if ready && !open && service_get("/api/idle").is_some_and(|r| r.contains("\"idle\":true")) {
+                let _ = install_update(app.clone());
+            }
+        }
+    });
+}
+
+async fn fetch_update(app: &AppHandle) -> Option<String> {
+    let handle = app.clone();
+    // The updater ends the app with process::exit, which skips RunEvent::Exit, so stop the service here
+    let update = app.updater_builder().on_before_exit(move || stop_service(&handle)).build().ok()?.check().await.ok()??;
+    let bytes = update.download(|_, _| {}, || {}).await.ok()?; // checks the signature against tauri.conf.json's key
+    let version = update.version.clone();
+    *app.state::<Pending>().0.lock().unwrap() = Some((update, bytes));
+    Some(version)
+}
+
+/// The version downloaded and waiting to install, if any.
+#[tauri::command]
+fn update_version(app: AppHandle) -> Option<String> {
+    app.state::<Pending>().0.lock().unwrap().as_ref().map(|(u, _)| u.version.clone())
+}
+
+/// Installs the downloaded update: Redline closes, the installer runs without questions, and Redline starts again.
+#[tauri::command]
+fn install_update(app: AppHandle) -> Result<(), String> {
+    let pending = app.state::<Pending>().0.lock().unwrap().take();
+    let (update, bytes) = pending.ok_or("No update is downloaded.")?;
+    update.install(bytes).map_err(|e| e.to_string()) // only returns if the installer couldn't start
 }
 
 /// Why the service isn't answering: it never started, or it exited (the tail of its log says why).
@@ -128,13 +213,15 @@ pub fn run() {
         // Opening Redline while it's in the tray brings that one forward instead of starting a second service.
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .plugin(tauri_plugin_process::init())
         .manage(Service::default())
-        .invoke_handler(tauri::generate_handler![service_error, get_background, set_background])
+        .manage(Pending::default())
+        .invoke_handler(tauri::generate_handler![service_error, get_background, set_background, update_version, install_update])
         .setup(|app| {
             let handle = app.handle();
             tray(handle)?;
+            stop_stale_service();
             start_service(handle);
+            auto_update(handle.clone());
             // The window starts hidden (tauri.conf.json); a sign-in launch leaves it that way.
             if !std::env::args().any(|a| a == "--background") {
                 show(handle);

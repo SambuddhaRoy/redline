@@ -13,6 +13,7 @@ import { cancel, download, downloads, fit, library, quants, remove, search } fro
 import { phoneInfo, startPhone } from './phone.mjs';
 
 const VERSION = '1.0.2';
+let active = 0; // /v1 requests in flight
 // The desktop app's webview, and Vite while working on its UI. Other web pages get no access: a page in your
 // browser could otherwise delete models or rewrite your OpenCode config.
 const ORIGINS = new Set(['http://tauri.localhost', 'tauri://localhost', 'http://localhost:1420']);
@@ -109,6 +110,9 @@ async function proxy(req, res, path, b) {
 
 const routes = {
   'GET /api/status': () => status(),
+  // The app installs updates only when nothing would be cut off: no answer streaming, no recent use, no download
+  'GET /api/idle': () => ({ idle: active === 0 && Date.now() - (engine.last_request?.at ?? 0) > 10 * 60_000
+    && engine.state !== 'starting' && !llama.installing && ![...downloads.values()].some((d) => d.status === 'downloading') }),
   'GET /api/library': () => library().map((m) => ({ ...m, settings: modelSettings(m.id), fit: fit(m.bytes, gpu()), speeds: speeds[m.id] ?? {}, loaded: engine.model === m.id })),
   'DELETE /api/library/:id': async ({ id }) => { if (engine.model === id) await unload(); remove(id); connect.resync(); },
   'POST /api/load': ({ b }) => { load(b.id).catch(() => {}); return engine; }, // progress shows in /api/status
@@ -144,7 +148,11 @@ const server = createServer(async (req, res) => {
         context_length: ctx, max_model_len: ctx, loaded: engine.model === m.id };
     }) });
   }
-  if (url.pathname.startsWith('/v1/')) return proxy(req, res, url.pathname + url.search);
+  if (url.pathname.startsWith('/v1/')) {
+    active++;
+    res.on('close', () => active--);
+    return proxy(req, res, url.pathname + url.search);
+  }
   const parts = url.pathname.split('/');
   const key = Object.keys(routes).find((k) => {
     const [m, p] = k.split(' ');

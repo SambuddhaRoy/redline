@@ -5,13 +5,13 @@
   import { fly } from 'svelte/transition';
   import { backOut } from 'svelte/easing';
   import { app, poll, setTheme, shell } from '$lib/app.svelte.js';
-  import { update, checkForUpdate, installUpdate } from '$lib/updater.svelte.js';
+  import { update, watchUpdates, installUpdate } from '$lib/updater.svelte.js';
   import Models from '$lib/Models.svelte';
   import Settings from '$lib/Settings.svelte';
   import Connect from '$lib/Connect.svelte';
 
   poll();
-  setTimeout(checkForUpdate, 4000);
+  watchUpdates();
   let serviceError = $state(null);
   $effect(() => { if (app.offline) shell('service_error').then((e) => (serviceError = e)); });
 
@@ -29,8 +29,9 @@
     </nav>
     <div class="segmented right">
       {#if update.version}
-        <button class="update" disabled={update.progress !== null} onclick={installUpdate} title={update.error || update.notes}>
-          {#if update.progress !== null}updating {Math.round(update.progress * 100)}%{:else if update.error}update failed, retry{:else}update to {update.version}{/if}
+        <button class="update" disabled={update.installing} onclick={installUpdate}
+          title={update.error || `Downloaded. It installs by itself when Redline is idle and this window is closed.`}>
+          {#if update.installing}updating…{:else if update.error}update failed, retry{:else}restart to update to {update.version}{/if}
         </button>
       {/if}
       {#each themes as [key, label]}

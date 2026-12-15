@@ -140,7 +140,7 @@ cd app; npm run tauri dev         # the app, which starts its own service
 
 ## Releases and updates
 
-Redline updates itself from this repo's GitHub Releases. Each release carries the installer, its signature and a `latest.json`. The app checks a few seconds after it starts and shows an update button in the header. Updates must be signed with the Redline key (`%USERPROFILE%\.tauri\redline.key`, kept out of the repo).
+Redline updates itself from this repo's GitHub Releases. Each release carries the installer, its signature and a `latest.json`. The app checks a minute after it starts and every 6 hours after that, downloads any update in the background, and installs it once nothing would be cut off: no request running or made in the last 10 minutes, no model downloading, and the window closed. Redline then restarts the way it was running, in the tray if it started with Windows. To install sooner, click "restart to update" in the header. Updates must be signed with the Redline key (`%USERPROFILE%\.tauri\redline.key`, kept out of the repo), and the app refuses anything else.
 
 To ship one: bump `version` in `app/src-tauri/tauri.conf.json`, then run `.\release.ps1 -Notes "what changed"`.
 
