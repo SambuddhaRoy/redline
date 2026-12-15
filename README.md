@@ -1,9 +1,9 @@
 # Redline
 
-Redline runs GGUF models on your NVIDIA GPU with llama.cpp, tuned for agent work, and hands them to OpenCode, Cline and Hermes Agent as an OpenAI-compatible API. A phone app drives those agents on the PC from anywhere.
+Redline runs GGUF models on your NVIDIA GPU with llama.cpp, tuned for agent work, and connects them to the coding agents on your PC: OpenCode, Cline, Hermes Agent, Claude Code, Codex, Copilot CLI, Pi, Goose, Kilo Code, Crush and Mistral Vibe. A phone app drives OpenCode, Hermes and other agents on the PC from anywhere.
 
 - `service/`: the whole backend, one Node process with no dependencies (Node 22+). `node service/redline.mjs` runs it without the app.
-- `app/`: the desktop app (Tauri 2 + Svelte). It downloads models, sets them up and connects the agents. There's no chat in it; you chat in OpenCode, Hermes or the phone.
+- `app/`: the desktop app (Tauri 2 + Svelte). It downloads models, sets them up and shows which agents are connected. There's no chat in it; you chat in your agent or on the phone.
 - `mobile/`: the Android app.
 
 Everything lives in `%USERPROFILE%\.redline`: `models\`, the llama.cpp build in `llama\`, `logs\` and `settings.json`. Uninstalling the app leaves it there.
@@ -63,25 +63,47 @@ Context is the biggest speed setting. A bigger window needs a bigger KV cache in
 
 ## Getting models
 
-Search Hugging Face from the models screen. Each repo lists its quants with their size and whether they fit: on the GPU, partly in system RAM (slower), or too big. Split GGUFs download as one model. A DSpark drafter in the same repo comes along automatically. So does the vision projector (`mmproj`, F16), which lets the model read screenshots and images the agent opens. It runs on the GPU when the whole model fits there, otherwise on the CPU, so it doesn't push more of the model out of VRAM. Connecting OpenCode marks which models take images, so it never sends one to a model that can't read it.
+Search Hugging Face from the models screen. Each repo lists its quants with their size and whether they fit: on the GPU, partly in system RAM (slower), or too big. Split GGUFs download as one model. A DSpark drafter in the same repo comes along automatically. So does the vision projector (`mmproj`, F16), which lets the model read screenshots and images the agent opens. It runs on the GPU when the whole model fits there, otherwise on the CPU, so it doesn't push more of the model out of VRAM. Connected agents are told which models take images, so they never send one to a model that can't read it.
 
 Model ids are the file name without the quant's shard suffix, lowercased: `Inkling-2-Mini-UD-Q4_K_XL.gguf` becomes `inkling-2-mini-ud-q4-k-xl`.
 
 ## Connecting the agents
 
-The connect screen connects each with one click. After that Redline keeps them current: downloading or deleting a model, or changing its context, rewrites the connected configs.
+Redline finds the coding agents installed on the PC and adds itself to each one's list of providers. It looks at start, after a download, a deletion or a settings change, and every five minutes, so an agent you install later gets picked up too. It does nothing until you have a model.
 
-**OpenCode.** Adds a `peregrine` provider (named Redline) to `~/.config/opencode/opencode.json` with every downloaded model, its context and output limits, and keeps any options you set on a model by hand. It sets the default model only if you don't have one. The first connect backs the file up to `opencode.json.bak-redline`. Then pick `peregrine/<model id>` in OpenCode. Each model's entry also says whether it reads images and gets an output limit of a quarter of its context (at most 32K), since OpenCode compacts the conversation at context minus output.
+What it adds is one provider named Redline with your models, their context and output limits, and whether they read images. Your default model, keys and other providers stay as they are. The connect screen says what was connected, with an undo. An agent you disconnect there stays disconnected until you connect it again (deleting the entry by hand doesn't count: Redline puts it back), and turning off "connect agents automatically" stops it from connecting new ones. What's connected is still kept current.
 
-Connecting OpenCode also adds Redline's guides, in [service/guides](service/guides): short coding rules that every session gets (read before writing, check APIs instead of guessing, run the project's checks, review the diff), and a `frontend-design` skill the model loads for UI work. Left alone, open models design the average landing page: centered hero, three icon cards, purple gradient. The skill makes the model pick a direction from the subject before writing code, lists the patterns that mark AI-made design, and has it screenshot its page with headless Edge at desktop and phone widths, look at the screenshots and fix what's wrong. Asked for a landing page for a Kolkata bicycle repair shop, Qwen4 without the guides made a generic pill-button page whose sections stayed blank until scrolled into view; with them it built a shop rate card and live opening hours, with Bengali signage, and caught its own phone layout problem from a screenshot. The guides apply to every model in OpenCode, not just Redline's; disconnecting removes them.
+| Agent | Where Redline's entry goes | Use it |
+|---|---|---|
+| OpenCode | `provider.peregrine` in `~/.config/opencode/opencode.json` | `/models` |
+| Cline | `redline` in `models.json` and `providers.json` in `~/.cline/data/settings` | restart Cline, pick the provider |
+| Hermes Agent | `providers.peregrine` in its `config.yaml`, through `hermes config` | `hermes chat --provider peregrine` |
+| Pi | `providers.redline` in `~/.pi/agent/models.json` | `/model` |
+| Goose | its own file, `custom_providers/custom_redline.json` | `goose session --provider custom_redline --model <id>` |
+| GitHub Copilot CLI | `redline` in `~/.copilot/providers.json` | `copilot --model redline/<id>` |
+| Kilo Code | `provider.redline` in the Kilo config you already have, or a new `~/.config/kilo/kilo.jsonc` | restart Kilo, `/models` |
+| Crush 1.0+ | a marked block in `~/.config/crush/crushrc`, or an entry in an older `crush.json` | the model switcher |
+| Mistral Vibe | its own file, `~/.vibe/config.d/redline.toml` | `/model` |
+| Codex CLI | its own files, `redline.config.toml` and `redline-models.json` in `~/.codex` | `codex --profile redline` |
+| Claude Code | nothing in its settings; a command in `~/.redline/bin` | copy the command from the connect screen |
 
-**Cline** (the desktop app and the CLI; both read `~/.cline/data/settings`). Writes a `redline` provider into `models.json` with every model's context window, output limit (a quarter of the context, at most 32K) and image support, and adds a matching entry to `providers.json` if there isn't one. Cline's own "add provider" form saves model ids only. Without a context window Cline shows no context meter, and its automatic compaction never knows when to run; `/compact` still works by hand. A Redline provider added by hand gets upgraded in place, keeping a name or temperature set on a model. The first connect backs `models.json` up to `models.json.bak-redline`. Cline reads these files at startup, so restart it after connecting.
+How it edits files that aren't its own: it reads the file again right before writing, writes only when something changes, swaps the new file in whole, and leaves one `.bak-redline` copy from before its first edit. The copy can hold your API keys, like the original. A file with comments or one that doesn't parse stays untouched, and the connect screen says which file and why. Disconnecting removes only Redline's entry; if nothing else changed since, the file is byte for byte what it was. `curl.exe -X DELETE http://127.0.0.1:47800/api/connect` disconnects everything. Do that before deleting Redline for good, because uninstalling the app doesn't touch the agents' configs.
 
-**Hermes Agent** (the native Windows install). Writes `providers.peregrine` with every model that has 64K+ of context, Hermes's minimum, and touches nothing else in its config. Then:
+Some details per agent:
 
-```
-hermes chat --provider peregrine
-```
+**OpenCode.** Options you set on a model by hand are kept. The output limit is a quarter of the context (at most 32K), since OpenCode compacts the conversation at context minus output. If your config is `opencode.jsonc`, Redline writes an `opencode.json` next to it; OpenCode merges the two.
+
+Redline's guides, in [service/guides](service/guides), are a separate switch on the OpenCode row, off unless you already had them. They are short coding rules that every session gets (read before writing, check APIs instead of guessing, run the project's checks, review the diff), and a `frontend-design` skill the model loads for UI work. Left alone, open models design the average landing page: centered hero, three icon cards, purple gradient. The skill makes the model pick a direction from the subject before writing code, lists the patterns that mark AI-made design, and has it screenshot its page with headless Edge at desktop and phone widths, look at the screenshots and fix what's wrong. Asked for a landing page for a Kolkata bicycle repair shop, Qwen4 without the guides made a generic pill-button page whose sections stayed blank until scrolled into view; with them it built a shop rate card and live opening hours, with Bengali signage, and caught its own phone layout problem from a screenshot. The guides apply to every model in OpenCode, not just Redline's.
+
+**Cline.** Its own "add provider" form saves model ids only. Without a context window Cline shows no context meter, and its automatic compaction never knows when to run. A Redline provider added by hand gets upgraded in place, keeping a name or temperature set on a model.
+
+**Hermes Agent** (the native Windows install). Only models with 64K+ of context, Hermes's minimum.
+
+**Mistral Vibe** asks for a Mistral key at start while its default model is one of Mistral's, even if you then use Redline's.
+
+**Codex CLI.** Plain `codex` is unchanged. Codex only speaks the Responses API; Redline drops the items in it that llama-server refuses. llama-server also skips grouped tools, so MCP servers you set up in Codex don't reach a local model.
+
+**Claude Code** has room for one provider only, so Redline never edits its settings. `redline-claude.cmd` starts Claude Code with the local model for that one process; `claude` keeps your account and models. Arguments pass through, and `set REDLINE_MODEL=<id>` picks another model. Inside it, choose models in `/model` with `s` (this session), not Enter, which would save the local model as the default for your normal sessions too.
 
 Anything else that speaks the OpenAI API can use `http://127.0.0.1:47800/v1` directly. The API only listens on 127.0.0.1, and it refuses browser requests from other origins, so a web page can't use your GPU.
 
@@ -127,7 +149,10 @@ Build the app with `mobile/gradlew assembleRelease` (JDK 17+, Android SDK 37).
 | `POST /api/downloads {"repo","file"}`, `DELETE /api/downloads/:id` | |
 | `PUT /api/settings/:id` | `context`, `spec`, `extra` |
 | `POST /api/llama` | Install or update llama.cpp |
-| `GET /api/connect`, `POST`/`DELETE /api/connect/opencode`, `/api/connect/hermes` | |
+| `GET /api/connect` | Each agent: installed, connected, turned off, error, command |
+| `PUT /api/connect {"auto"}` | Connect agents automatically, or not |
+| `POST`/`DELETE /api/connect/:id`, `DELETE /api/connect` | Connect or disconnect one; disconnect all |
+| `PUT /api/connect/opencode {"guides"}` | Redline's guides in OpenCode |
 | `GET /api/phone` | Pairing code, port, addresses, harnesses |
 
 `REDLINE_HOME`, `REDLINE_PORT` and `REDLINE_REMOTE_PORT` move the data folder and ports. The engine runs on `REDLINE_PORT + 1`. Logs: `~/.redline/logs/engine.log` for llama-server, and the app's `service.log` in `%LOCALAPPDATA%\com.peregrine.app\logs`.
@@ -137,6 +162,7 @@ Build the app with `mobile/gradlew assembleRelease` (JDK 17+, Android SDK 37).
 ```powershell
 node service/redline.mjs          # the service alone
 node service/compact.test.mjs     # autocompact against a fake llama-server
+node service/connect.test.mjs     # connecting agents, in a throwaway home folder
 cd app; npm run tauri dev         # the app, which starts its own service
 ```
 
