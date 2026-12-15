@@ -1,5 +1,5 @@
 // Redline service: `node service/redline.mjs`. No dependencies beyond Node 22.
-//   http://127.0.0.1:47800/v1    OpenAI-compatible API for OpenCode, Hermes and anything else; loads models on demand
+//   http://127.0.0.1:47800/v1    OpenAI-compatible API for coding agents and anything else; loads models on demand
 //   http://127.0.0.1:47800/api   management for the desktop app: models, downloads, settings, connections
 //   0.0.0.0:47820 (+ UDP)        phone bridge, guarded by a pairing code
 import { createServer, request as httpRequest } from 'node:http';
@@ -135,12 +135,11 @@ const routes = {
   'PUT /api/settings/:id': ({ id, b }) => { const s = saveModelSettings(id, b); connect.resync(); return s; },
   'POST /api/llama': () => { installLlama(); return llama; },
   'GET /api/connect': () => connect.status(),
-  'POST /api/connect/opencode': () => connect.connectOpencode(),
-  'DELETE /api/connect/opencode': () => connect.disconnectOpencode(),
-  'POST /api/connect/cline': () => connect.connectCline(),
-  'DELETE /api/connect/cline': () => connect.disconnectCline(),
-  'POST /api/connect/hermes': () => connect.connectHermes(),
-  'DELETE /api/connect/hermes': () => connect.disconnectHermes(),
+  'PUT /api/connect': ({ b }) => connect.change(b), // { auto } or { seen: true }
+  'DELETE /api/connect': () => connect.disconnectAll(),
+  'PUT /api/connect/opencode': ({ b }) => connect.guides(b.guides),
+  'POST /api/connect/:id': ({ id }) => connect.connect(id),
+  'DELETE /api/connect/:id': ({ id }) => connect.disconnect(id),
   'GET /api/phone': () => phoneInfo(),
 };
 
@@ -189,6 +188,7 @@ server.on('error', (e) => {
 server.listen(PORT, '127.0.0.1', () => {
   console.log(`\n  redline ${VERSION}\n  api       http://127.0.0.1:${PORT}/v1`);
   startPhone(status);
+  connect.start();
   if (!llama.tag) installLlama();
   // models downloaded before 1.0.1 lack the vision projector; fetching them again only downloads the missing files
   for (const m of library()) if (m.mmproj === undefined) download(m.repo, m.file, connect.resync).catch(() => {});

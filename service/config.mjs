@@ -16,7 +16,11 @@ export const DEFAULT_CONTEXT = 65536; // Hermes refuses less than 64K
 for (const d of [MODELS, LLAMA, LOGS]) mkdirSync(d, { recursive: true });
 
 const SETTINGS = join(HOME, 'settings.json');
-const settings = existsSync(SETTINGS) ? JSON.parse(readFileSync(SETTINGS, 'utf8')) : { models: {} };
+const settings = { models: {}, ...(existsSync(SETTINGS) ? JSON.parse(readFileSync(SETTINGS, 'utf8')) : {}) };
+const save = () => { // the only writer of settings.json
+  writeFileSync(SETTINGS + '.tmp', JSON.stringify(settings, null, 2));
+  renameSync(SETTINGS + '.tmp', SETTINGS);
+};
 
 /** context: tokens; spec: speculative decoding when the model has a way to (MTP head or a drafter); extra: raw llama-server flags. */
 export function modelSettings(id) {
@@ -27,8 +31,16 @@ export function modelSettings(id) {
 }
 export function saveModelSettings(id, patch) {
   settings.models[id] = { ...settings.models[id], ...patch };
-  writeFileSync(SETTINGS, JSON.stringify(settings, null, 2));
+  save();
   return modelSettings(id);
+}
+
+/** auto: connect agents by themselves; harnesses: id -> true (connected) or false (the user disconnected it);
+ *  fresh: connected automatically and not seen yet; created: config files that didn't exist before Redline wrote them. */
+export const links = { auto: true, harnesses: {}, fresh: [], created: [], ...settings.connect };
+export function saveLinks(patch) {
+  settings.connect = Object.assign(links, patch);
+  save();
 }
 
 /** Streams a URL to a file. Resumes from `<dest>.part` after an interruption; onBytes gets each chunk's size. */
