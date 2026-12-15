@@ -1,5 +1,5 @@
 // Redline service: `node service/redline.mjs`. No dependencies beyond Node 22.
-//   http://127.0.0.1:47800/v1    OpenAI-compatible API for OpenCode, Hermes and anything else; loads models on demand
+//   http://127.0.0.1:47800/v1    OpenAI-compatible API for coding agents and anything else; loads models on demand
 //   http://127.0.0.1:47800/api   management for the desktop app: models, downloads, settings, connections
 //   0.0.0.0:47820 (+ UDP)        phone bridge, guarded by a pairing code
 import { createServer, request as httpRequest } from 'node:http';
@@ -54,8 +54,18 @@ function nearestEffort(want, levels) {
  *  Clients that send reasoning back (OpenCode with `interleaved`) would otherwise fill the window with old thoughts. */
 function trimReasoning(messages) {
   if (!Array.isArray(messages)) return;
-  const lastUser = messages.findLastIndex((m) => m.role === 'user');
-  for (const m of messages.slice(0, lastUser)) if (m.role === 'assistant') { delete m.reasoning_content; delete m.reasoning; }
+  const lastUser = messages.findLastIndex((m) => m?.role === 'user');
+  for (const m of messages.slice(0, lastUser)) if (m?.role === 'assistant') { delete m.reasoning_content; delete m.reasoning; }
+}
+
+/** Codex speaks the Responses API, and llama-server answers 400 to every item type it doesn't know. Tools announced
+ *  mid-conversation join the others; the rest only means something to OpenAI's servers. */
+function tidyResponses(b) {
+  if (!Array.isArray(b.input)) return;
+  const extra = b.input.flatMap((i) => (i?.type === 'additional_tools' ? i.tools ?? [] : [])).filter((t) => t?.type === 'function');
+  if (extra.length) b.tools = [...(b.tools ?? []), ...extra];
+  b.input = b.input.filter((i) => !i || ['message', 'function_call', 'function_call_output'].includes(i.type ?? 'message')
+    || (i.type === 'reasoning' && Array.isArray(i.content)));
 }
 
 const enginePost = async (path, body) => {
@@ -65,19 +75,21 @@ const enginePost = async (path, body) => {
 
 /** /v1: load the model the request names, then stream llama-server's answer back untouched. */
 async function proxy(req, res, path, b) {
+  const route = path.split('?')[0];
   if (b === undefined) try { b = req.method === 'POST' ? await body(req) : null; } catch (e) { return oaiError(res, 400, e.message); }
   try {
     const id = await ensure(b?.model ?? engine.model ?? library()[0]?.id);
     if (b) {
       b.model = id;
       trimReasoning(b.messages);
+      if (route === '/v1/responses') tidyResponses(b);
       const c = entryFor(library().find((m) => m.id === id)); // one of our picks: its own sampling where the agent doesn't set any
       for (const [k, v] of Object.entries(c?.tune.sampling ?? {})) b[k] ??= v;
       if (b.reasoning_effort && effortLevels.has(id)) b.reasoning_effort = nearestEffort(b.reasoning_effort, effortLevels.get(id));
       // older llama-server builds leave reasoning_effort out of the chat template; templates that read it get it here
       if (b.reasoning_effort) b.chat_template_kwargs = { ...b.chat_template_kwargs, reasoning_effort: b.reasoning_effort };
-      if (c?.trt) trt.adapt(b, c.trt);
-      if (path === '/v1/chat/completions') {
+      if (c?.trt && route.endsWith('/completions')) trt.adapt(b, c.trt); // its Responses and Messages routes take what Codex and Claude Code send
+      if (route === '/v1/chat/completions') {
         const note = await compact(b, engine.context, enginePost).catch((e) => `compaction failed: ${e.message}`);
         if (note) appendFileSync(join(LOGS, 'engine.log'), `--- redline: ${note}\n`);
       }
@@ -139,12 +151,11 @@ const routes = {
   'PUT /api/settings/:id': ({ id, b }) => { const s = saveModelSettings(id, b); connect.resync(); return s; },
   'POST /api/llama': () => { installLlama(); return llama; },
   'GET /api/connect': () => connect.status(),
-  'POST /api/connect/opencode': () => connect.connectOpencode(),
-  'DELETE /api/connect/opencode': () => connect.disconnectOpencode(),
-  'POST /api/connect/cline': () => connect.connectCline(),
-  'DELETE /api/connect/cline': () => connect.disconnectCline(),
-  'POST /api/connect/hermes': () => connect.connectHermes(),
-  'DELETE /api/connect/hermes': () => connect.disconnectHermes(),
+  'PUT /api/connect': ({ b }) => connect.change(b), // { auto } or { seen: true }
+  'DELETE /api/connect': () => connect.disconnectAll(),
+  'PUT /api/connect/opencode': ({ b }) => connect.guides(b.guides),
+  'POST /api/connect/:id': ({ id }) => connect.connect(id),
+  'DELETE /api/connect/:id': ({ id }) => connect.disconnect(id),
   'GET /api/phone': () => phoneInfo(),
 };
 
@@ -193,6 +204,7 @@ server.on('error', (e) => {
 server.listen(PORT, '127.0.0.1', () => {
   console.log(`\n  redline ${VERSION}\n  api       http://127.0.0.1:${PORT}/v1`);
   startPhone(status);
+  connect.start();
   if (!llama.tag) installLlama();
   // models downloaded before 1.0.1 lack the vision projector; fetching them again only downloads the missing files
   for (const m of library()) if (m.mmproj === undefined) download(m.repo, m.file, connect.resync).catch(() => {});
