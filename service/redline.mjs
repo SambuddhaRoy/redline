@@ -56,6 +56,16 @@ function trimReasoning(messages) {
   for (const m of messages.slice(0, lastUser)) if (m.role === 'assistant') { delete m.reasoning_content; delete m.reasoning; }
 }
 
+/** Codex speaks the Responses API, and llama-server answers 400 to every item type it doesn't know. Tools announced
+ *  mid-conversation join the others; the rest only means something to OpenAI's servers. */
+function tidyResponses(b) {
+  if (!Array.isArray(b.input)) return;
+  const extra = b.input.flatMap((i) => (i.type === 'additional_tools' ? i.tools ?? [] : [])).filter((t) => t.type === 'function');
+  if (extra.length) b.tools = [...(b.tools ?? []), ...extra];
+  b.input = b.input.filter((i) => ['message', 'function_call', 'function_call_output'].includes(i.type ?? 'message')
+    || (i.type === 'reasoning' && Array.isArray(i.content)));
+}
+
 const enginePost = async (path, body) => {
   const r = await fetch(`http://127.0.0.1:${ENGINE_PORT}${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   return { status: r.status, json: await r.json().catch(() => null) };
@@ -69,6 +79,7 @@ async function proxy(req, res, path, b) {
     if (b) {
       b.model = id;
       trimReasoning(b.messages);
+      if (path === '/v1/responses') tidyResponses(b);
       if (b.reasoning_effort && effortLevels.has(id)) b.reasoning_effort = nearestEffort(b.reasoning_effort, effortLevels.get(id));
       // older llama-server builds leave reasoning_effort out of the chat template; templates that read it get it here
       if (b.reasoning_effort) b.chat_template_kwargs = { ...b.chat_template_kwargs, reasoning_effort: b.reasoning_effort };
