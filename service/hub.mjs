@@ -10,9 +10,10 @@ const SHARD = /-(\d{5})-of-(\d{5})\.gguf$/;
 
 /** Downloaded models: one folder each, described by model.json. */
 export function library() {
-  return readdirSync(MODELS, { withFileTypes: true })
-    .filter((d) => d.isDirectory() && existsSync(join(MODELS, d.name, 'model.json')))
-    .map((d) => ({ ...JSON.parse(readFileSync(join(MODELS, d.name, 'model.json'), 'utf8')), dir: join(MODELS, d.name) }));
+  return readdirSync(MODELS, { withFileTypes: true }).flatMap((d) => {
+    const dir = join(MODELS, d.name);
+    try { return [{ ...JSON.parse(readFileSync(join(dir, 'model.json'), 'utf8')), dir }]; } catch { return []; } // no model in it, or a damaged one
+  });
 }
 
 export function remove(id) {
