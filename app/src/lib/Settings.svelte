@@ -5,6 +5,8 @@
   let error = $state('');
   let saved = $state('');
   let atLogin = $state(null);
+  let sure = $state(false);
+  let removing = $state(false);
   api('/api/library').then((l) => {
     library = l;
     app.settingsFor ??= l[0]?.id;
@@ -22,6 +24,12 @@
       m.settings = await api('/api/settings/' + m.id, 'PUT', patch);
       saved = engine?.model === m.id ? 'Saved. It applies when the model loads again.' : 'Saved.';
     } catch (e) { error = e.message; }
+  }
+  async function removeTrt() {
+    if (!sure) return (sure = true);
+    removing = true;
+    try { await api('/api/trt', 'DELETE'); } catch (e) { error = e.message; }
+    removing = sure = false;
   }
   async function toggleLogin() {
     try { await shell('set_background', { on: !atLogin }); atLogin = !atLogin; } catch (e) { error = String(e); }
@@ -58,16 +66,16 @@
       {#if m.spec}
         <div class="row">
           <div><b>speculative decoding</b><p class="muted small">
-            {m.spec === 'draft-mtp' ? "Drafts 2 tokens ahead with the model's own MTP head, then checks them in one pass. Faster for coding, where most drafts are right."
-              : 'Drafts tokens with the small DSpark model that came with it. Used only when the whole model fits on the GPU; otherwise it slows things down.'}
+            {m.spec === 'draft-mtp' ? "Drafts a few tokens ahead with the model's own MTP head, then checks them in one pass. Faster for coding, where most drafts are right."
+              : 'Drafts tokens with the small model that came with it. Used only when the whole model fits on the GPU; otherwise it slows things down.'}
           </p></div>
           <button class="pill quiet" class:primary={!m.settings.spec} onclick={() => save({ spec: !m.settings.spec })}>{m.settings.spec ? 'on, turn off' : 'turn on'}</button>
         </div>
       {/if}
-      <div class="row">
+      {#if m.engine !== 'trt'}<div class="row">
         <div><b>extra llama-server flags</b><p class="muted small">Added after Redline's own, so they win. For example <code>--temp 0.6</code> or <code>-ot exps=CPU</code>.</p></div>
         <input class="field" value={m.settings.extra} placeholder="none" onchange={(e) => save({ extra: e.currentTarget.value })} aria-label="Extra llama-server flags" />
-      </div>
+      </div>{/if}
       {#if engine?.model === m.id}
         <button class="pill primary" onclick={() => api('/api/load', 'POST', { id: m.id }).then(() => (saved = 'Reloading…'))}>reload with these settings</button>
       {/if}
@@ -86,6 +94,12 @@
       <div><b>llama.cpp</b><p class="muted small">{llama?.installing ? `Updating… ${Math.round(llama.progress * 100)}%` : llama?.tag ? `Build ${llama.tag}, the official Windows CUDA release.` : 'Not installed.'} {llama?.error ?? ''}</p></div>
       <button class="pill quiet" disabled={llama?.installing} onclick={() => api('/api/llama', 'POST')}>update</button>
     </div>
+    {#if app.status?.trt?.installed}
+      <div class="row">
+        <div><b>TensorRT-LLM</b><p class="muted small">Installed, in its own Linux environment. Removing it frees the space; its downloaded models stay until you delete them.</p></div>
+        <button class="pill quiet" disabled={removing} onclick={removeTrt}>{removing ? 'removing…' : sure ? 'really remove it?' : 'remove'}</button>
+      </div>
+    {/if}
   </section>
   {#if saved}<p class="muted">{saved}</p>{/if}
   {#if error}<p class="error">{error}</p>{/if}

@@ -7,10 +7,12 @@ import { appendFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ENGINE_PORT, LOGS, PORT, modelSettings, saveModelSettings } from './config.mjs';
 import * as connect from './connect.mjs';
+import { entryFor } from './catalog.mjs';
 import { compact } from './compact.mjs';
 import { engine, ensure, gpu, installLlama, llama, load, record, shutdown, speeds, unload } from './engine.mjs';
-import { cancel, download, downloads, fit, library, quants, remove, search } from './hub.mjs';
+import { cancel, catalog, download, downloads, fit, library, quants, remove, search } from './hub.mjs';
 import { phoneInfo, startPhone } from './phone.mjs';
+import * as trt from './trt.mjs';
 
 const VERSION = '1.0.3';
 let active = 0; // /v1 requests in flight
@@ -20,7 +22,7 @@ const ORIGINS = new Set(['http://tauri.localhost', 'tauri://localhost', 'http://
 
 const status = () => {
   const g = gpu();
-  return { version: VERSION, gpu: g, engine, llama, downloads: [...downloads.values()].map(({ abort, ...d }) => d) };
+  return { version: VERSION, gpu: g, engine, llama, trt: trt.trt, downloads: [...downloads.values()].map(({ abort, ...d }) => d) };
 };
 
 const send = (res, code, body) => {
@@ -69,9 +71,12 @@ async function proxy(req, res, path, b) {
     if (b) {
       b.model = id;
       trimReasoning(b.messages);
+      const c = entryFor(library().find((m) => m.id === id)); // one of our picks: its own sampling where the agent doesn't set any
+      for (const [k, v] of Object.entries(c?.tune.sampling ?? {})) b[k] ??= v;
       if (b.reasoning_effort && effortLevels.has(id)) b.reasoning_effort = nearestEffort(b.reasoning_effort, effortLevels.get(id));
       // older llama-server builds leave reasoning_effort out of the chat template; templates that read it get it here
       if (b.reasoning_effort) b.chat_template_kwargs = { ...b.chat_template_kwargs, reasoning_effort: b.reasoning_effort };
+      if (c?.trt) trt.adapt(b, c.trt);
       if (path === '/v1/chat/completions') {
         const note = await compact(b, engine.context, enginePost).catch((e) => `compaction failed: ${e.message}`);
         if (note) appendFileSync(join(LOGS, 'engine.log'), `--- redline: ${note}\n`);
@@ -80,7 +85,7 @@ async function proxy(req, res, path, b) {
   } catch (e) {
     return oaiError(res, /No downloaded/.test(e.message) ? 404 : 503, e.message);
   }
-  const data = b && Buffer.from(JSON.stringify(b));
+  const data = b && Buffer.from(JSON.stringify(b)), sent = Date.now();
   const up = httpRequest({ host: '127.0.0.1', port: ENGINE_PORT, path, method: req.method,
     headers: { 'Content-Type': 'application/json', ...(data && { 'Content-Length': data.length }) } }, async (r) => {
     if (r.statusCode === 400 && b?.reasoning_effort && !effortLevels.has(b.model)) {
@@ -95,11 +100,16 @@ async function proxy(req, res, path, b) {
       return res.end(err);
     }
     res.writeHead(r.statusCode, r.headers);
-    let tail = '';
-    r.on('data', (c) => { tail = (tail + c).slice(-8192); });
+    let tail = '', first = 0;
+    r.on('data', (c) => { first ||= Date.now(); tail = (tail + c).slice(-8192); });
     r.on('end', () => { // llama-server puts per-request timings in its last chunk
       const m = tail.match(/"timings":(\{[^}]*\})/);
-      if (m) try { record(JSON.parse(m[1])); } catch { /* cut mid-object */ }
+      if (m) try { return record(JSON.parse(m[1])); } catch { /* cut mid-object */ }
+      // TensorRT-LLM only reports token counts, so the speeds come from the clock: first token, then the rest
+      const n = (k) => +(tail.match(new RegExp(`"${k}":\\s*(\\d+)`))?.[1] ?? 0);
+      const read = n('prompt_tokens') - n('cached_tokens'), wrote = n('completion_tokens');
+      if (b?.stream && wrote > 1) record({ predicted_n: wrote, predicted_per_second: (wrote - 1) / ((Date.now() - first) / 1000 || 1),
+        prompt_n: read, prompt_per_second: read / ((first - sent) / 1000 || 1) });
     });
     r.pipe(res);
   });
@@ -112,14 +122,17 @@ const routes = {
   'GET /api/status': () => status(),
   // The app installs updates only when nothing would be cut off: no answer streaming, no recent use, no download
   'GET /api/idle': () => ({ idle: active === 0 && Date.now() - (engine.last_request?.at ?? 0) > 10 * 60_000
-    && engine.state !== 'starting' && !llama.installing && ![...downloads.values()].some((d) => d.status === 'downloading') }),
+    && engine.state !== 'starting' && !llama.installing && !trt.trt.installing && ![...downloads.values()].some((d) => d.status === 'downloading') }),
   'GET /api/library': () => library().map((m) => ({ ...m, settings: modelSettings(m.id), fit: fit(m.bytes, gpu()), speeds: speeds[m.id] ?? {}, loaded: engine.model === m.id })),
   'DELETE /api/library/:id': async ({ id }) => { if (engine.model === id) await unload(); remove(id); connect.resync(); },
   'POST /api/load': ({ b }) => { load(b.id).catch(() => {}); return engine; }, // progress shows in /api/status
   'POST /api/unload': () => unload(),
   'GET /api/search': ({ q }) => search(q.get('q') ?? ''),
+  'GET /api/catalog': async () => ({ models: catalog(gpu(), await trt.computeCap()), trt: { ...trt.trt, blocker: trt.trt.installed ? null : await trt.blocker() } }),
+  'POST /api/trt': () => { trt.install(); return trt.trt; },
+  'DELETE /api/trt': async () => { if (library().find((m) => m.id === engine.model)?.engine === 'trt') await unload(); await trt.uninstall(); },
   'GET /api/quants': ({ q }) => quants(q.get('repo'), gpu()),
-  'POST /api/downloads': async ({ b }) => { const { abort, ...j } = await download(b.repo, b.file, connect.resync); return j; },
+  'POST /api/downloads': async ({ b }) => { const { abort, ...j } = await download(b.repo, b.file, connect.resync, gpu()); return j; },
   'DELETE /api/downloads/:id': ({ id }) => cancel(id),
   'PUT /api/settings/:id': ({ id, b }) => { const s = saveModelSettings(id, b); connect.resync(); return s; },
   'POST /api/llama': () => { installLlama(); return llama; },

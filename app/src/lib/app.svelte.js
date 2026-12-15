@@ -44,5 +44,5 @@ export function poll() {
 }
 
 export const gb = (b) => `${(b / 2 ** 30).toFixed(1)} GB`;
-export const fitText = { gpu: 'fits on the GPU', partial: 'part in system RAM, slower', 'too big': 'too big for this PC' };
+export const fitText = { gpu: 'fits on the GPU', partial: 'part in system RAM, slower', 'too big': 'too big for this card' };
 export const nameOf = (m) => m.repo.split('/').pop().replace(/-GGUF$/i, '');

@@ -57,8 +57,9 @@ export async function compact(b, ctx, post) {
   const { msgs, from } = applyMemory(b.model, sent);
   b.messages = msgs;
   const prompt = (await post('/apply-template', { messages: msgs, tools: b.tools })).json?.prompt;
-  if (prompt === undefined) return null;
-  const tokens = (await post('/tokenize', { content: prompt })).json?.tokens?.length ?? 0;
+  // TensorRT-LLM can't count for us. Code and JSON run 3 to 4 characters a token; 3 compacts a little early, never late.
+  const tokens = prompt !== undefined ? (await post('/tokenize', { content: prompt })).json?.tokens?.length ?? 0
+    : JSON.stringify({ messages: msgs, tools: b.tools }).length / 3;
   if (tokens < ctx * LIMIT) return null;
 
   const s = systems(msgs);
@@ -85,6 +86,6 @@ export async function compact(b, ctx, post) {
   b.messages = [...msgs.slice(0, s), message, ...tail];
   const n = from ? from + cut - s - 1 : cut; // the same cut, counted in the messages the client sent
   memory.set(b.model, [...(memory.get(b.model) ?? []).slice(-9), { n, key: keyOf(sent.slice(0, n)), summary: message }]);
-  return `compacted ${tokens} tokens: ${head.length} messages became a ${r.json.usage?.completion_tokens ?? '?'}-token summary`;
+  return `compacted ${Math.round(tokens)} tokens: ${head.length} messages became a ${r.json.usage?.completion_tokens ?? '?'}-token summary`;
 }
 

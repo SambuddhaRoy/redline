@@ -2,6 +2,7 @@
 import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, rmSync, writeFileSync } from 'node:fs';
 import { totalmem } from 'node:os';
 import { join } from 'node:path';
+import { CATALOG, entryFor, trtContext } from './catalog.mjs';
 import { GiB, MODELS, fetchTo } from './config.mjs';
 
 const HF = 'https://huggingface.co';
@@ -58,7 +59,7 @@ export async function quants(repo, g) {
   const { sizes } = await repoInfo(repo);
   const have = new Set(library().map((m) => m.id));
   return Object.keys(sizes)
-    .filter((f) => f.endsWith('.gguf') && !/^(mmproj|dspark|mtp|imatrix)/i.test(f.split('/').pop()) && (!SHARD.test(f) || /-00001-of-/.test(f)))
+    .filter((f) => f.endsWith('.gguf') && !/^(mmproj|dspark|dflash|mtp|imatrix)/i.test(f.split('/').pop()) && (!SHARD.test(f) || /-00001-of-/.test(f)))
     .map((f) => {
       const bytes = shards(f).reduce((n, p) => n + (sizes[p] ?? 0), 0);
       return { file: f, id: modelId(f), quant: quantOf(f), bytes, fit: fit(bytes, g), downloaded: have.has(modelId(f)) };
@@ -101,38 +102,80 @@ export function ggufMeta(path) {
 // ---------- downloads ----------
 export const downloads = new Map(); // id -> { id, repo, file, bytes, done, status, error }
 
-export async function download(repo, file, onDone = () => {}) {
-  const id = modelId(file);
-  if (downloads.get(id)?.status === 'downloading') return downloads.get(id);
+/** What to fetch for a pick: [{ repo, sha, file, bytes }], plus what model.json will say about it. */
+async function ggufPlan(repo, file) {
   const { sha, sizes } = await repoInfo(repo);
   if (!(file in sizes)) throw new Error(`${file} isn't in ${repo}.`);
+  const c = entryFor({ repo });
+  const part = (f) => ({ repo, sha, file: f, bytes: sizes[f] });
+  const parts = shards(file).map(part);
   // A DSpark drafter shipped in the repo (Inkling 2) speeds decoding up when the whole model fits on the GPU
-  const draft = Object.keys(sizes).find((f) => /^dspark.*\.gguf$/i.test(f.split('/').pop())) ?? null;
+  let draft = Object.keys(sizes).find((f) => /^dspark.*\.gguf$/i.test(f.split('/').pop())) ?? null;
+  let spec = draft && 'draft-dspark';
+  if (draft) parts.push(part(draft));
+  else if (c?.draft) { // some makers keep the drafter in a repo of its own
+    const d = await repoInfo(c.draft.repo);
+    ({ file: draft, spec } = c.draft);
+    parts.push({ repo: c.draft.repo, sha: d.sha, file: draft, bytes: d.sizes[draft] });
+  }
   // The vision projector lets the model read images (screenshots, image files the agent opens). F16 runs on any GPU.
   const projectors = Object.keys(sizes).filter((f) => /^mmproj.*\.gguf$/i.test(f)); // top level only; subfolders hold old builds
-  const mmproj = projectors.find((f) => /\bf16\b/i.test(f)) ?? projectors[0] ?? null;
-  const parts = [...shards(file), ...(draft ? [draft] : []), ...(mmproj ? [mmproj] : [])];
-  const job = { id, repo, file, bytes: parts.reduce((n, p) => n + sizes[p], 0), done: 0, status: 'downloading', error: null, abort: new AbortController() };
+  const mmproj = projectors.find((f) => /\bb?f16\b/i.test(f)) ?? projectors[0] ?? null;
+  if (mmproj) parts.push(part(mmproj));
+  const pick = c?.files?.find((f) => f.file === file);
+  return { id: modelId(file), parts, describe: (dir) => {
+    const meta = ggufMeta(join(dir, file));
+    const arch = meta['general.architecture'];
+    const template = typeof meta['tokenizer.chat_template'] === 'string' ? meta['tokenizer.chat_template'] : '';
+    return { engine: 'llama', file, sha, quant: quantOf(file), bytes: shards(file).reduce((n, p) => n + sizes[p], 0), draft, mmproj,
+      spec: spec || (meta[`${arch}.nextn_predict_layers`] ? 'draft-mtp' : null), context: pick?.context,
+      context_max: meta[`${arch}.context_length`] ?? 32768, tools: template.includes('tools') };
+  } };
+}
+
+async function trtPlan(c, g) {
+  const { sha, sizes } = await repoInfo(c.repo);
+  const parts = Object.keys(sizes).filter((f) => /^[^/.][^/]*\.(safetensors|json|jinja|txt|model)$/.test(f)) // never *.py: no remote code
+    .map((f) => ({ repo: c.repo, sha, file: f, bytes: sizes[f] }));
+  const most = trtContext(c, g);
+  return { id: modelId(c.repo), parts, describe: () => ({ engine: 'trt', file: null, sha, quant: c.quant, bytes: c.bytes, draft: null, mmproj: null, spec: null,
+    context: Math.min(c.context, most), context_max: most, tools: true }) };
+}
+
+/** file: a GGUF in the repo. Without one, repo must be a TensorRT pick from the catalog. */
+export async function download(repo, file, onDone = () => {}, g = null) {
+  const c = file ? null : CATALOG.find((x) => x.engine === 'trt' && x.repo === repo);
+  if (!file && !c) throw new Error('Pick a file to download.');
+  const id = modelId(file ?? repo);
+  if (downloads.get(id)?.status === 'downloading') return downloads.get(id);
+  const { parts, describe } = file ? await ggufPlan(repo, file) : await trtPlan(c, g);
+  const job = { id, repo, file, bytes: parts.reduce((n, p) => n + p.bytes, 0), done: 0, status: 'downloading', error: null, abort: new AbortController() };
   downloads.set(id, job);
   (async () => {
     const dir = join(MODELS, id);
     for (const p of parts) {
-      if (existsSync(join(dir, p))) { job.done += sizes[p]; continue; }
-      await fetchTo(`${HF}/${repo}/resolve/${sha}/${p}`, join(dir, p), { onBytes: (n) => (job.done += n), signal: job.abort.signal });
+      if (existsSync(join(dir, p.file))) { job.done += p.bytes; continue; }
+      await fetchTo(`${HF}/${p.repo}/resolve/${p.sha}/${p.file}`, join(dir, p.file), { onBytes: (n) => (job.done += n), signal: job.abort.signal });
     }
-    const meta = ggufMeta(join(dir, file));
-    const arch = meta['general.architecture'];
-    const template = typeof meta['tokenizer.chat_template'] === 'string' ? meta['tokenizer.chat_template'] : '';
-    writeFileSync(join(dir, 'model.json'), JSON.stringify({
-      id, repo, sha, file, quant: quantOf(file), bytes: shards(file).reduce((n, p) => n + sizes[p], 0), draft, mmproj,
-      spec: draft ? 'draft-dspark' : meta[`${arch}.nextn_predict_layers`] ? 'draft-mtp' : null,
-      context_max: meta[`${arch}.context_length`] ?? 32768, tools: template.includes('tools'),
-      downloaded_at: Date.now(),
-    }, null, 1));
+    writeFileSync(join(dir, 'model.json'), JSON.stringify({ id, repo, ...describe(dir), downloaded_at: Date.now() }, null, 1));
     job.status = 'done';
     onDone();
   })().catch((e) => Object.assign(job, { status: job.abort.signal.aborted ? 'cancelled' : 'error', error: e.message }));
   return job;
+}
+
+/** The catalog as this PC sees it: the right file for the card, whether it fits, whether it's already here. */
+export function catalog(g, cc) {
+  const have = new Set(library().map((m) => m.id));
+  const vram = g ? Math.round(g.total_mib / 1024) : 0;
+  return CATALOG.map(({ files, trt, tune, draft, ...c }) => {
+    if (c.engine === 'llama') {
+      const f = files.find((x) => x.vram <= vram) ?? files.at(-1);
+      return { ...c, id: modelId(f.file), file: f.file, quant: quantOf(f.file), bytes: f.bytes, context: f.context, fit: fit(f.bytes, g), downloaded: have.has(modelId(f.file)) };
+    }
+    const most = cc >= trt.cc ? trtContext({ ...c, trt }, g) : 0;
+    return { ...c, id: modelId(c.repo), file: null, context: Math.min(c.context, most), fit: most ? 'gpu' : cc < trt.cc ? `needs an RTX ${trt.cc >= 12 ? '50' : '40'}-series card` : 'too big', downloaded: have.has(modelId(c.repo)) };
+  });
 }
 
 export function cancel(id) {

@@ -1,14 +1,17 @@
-// llama.cpp: installs the official Windows CUDA build and runs one llama-server at a time with Redline's tuned flags.
+// Runs one model at a time: llama-server with Redline's tuned flags (and installs its official Windows CUDA build), or
+// trtllm-serve in WSL (trt.mjs) for the models whose library entry says engine 'trt'.
 import { execFileSync, spawn } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { freemem } from 'node:os';
 import { join } from 'node:path';
+import { entryFor, trtNeeds } from './catalog.mjs';
 import { ENGINE_PORT, GiB, LLAMA, LOGS, fetchTo, modelSettings } from './config.mjs';
 import { library } from './hub.mjs';
+import * as trt from './trt.mjs';
 
 export const engine = { state: 'stopped', model: null, context: null, error: null, since: Date.now(), last_request: null };
 export const llama = { tag: null, installing: false, progress: 0, error: null };
-const log = []; // last lines of llama-server output, for errors
+const log = []; // last lines of the engine's output, for errors
 let proc = null, queue = Promise.resolve(), pending = null;
 
 const CURRENT = join(LLAMA, 'current.txt');
@@ -56,13 +59,15 @@ export async function installLlama() {
 }
 
 function flags(m, s, g) {
+  const t = entryFor(m)?.tune ?? {}; // what was measured for this model, where it differs from the general settings
+  const [ctk, ctv] = t.kv ?? ['q8_0', 'q8_0'];
   const a = ['-m', join(m.dir, m.file), '--host', '127.0.0.1', '--port', String(ENGINE_PORT), '--alias', m.id,
     '-c', String(s.context), '-fa', 'auto', '--jinja', '--no-webui',
     // Measured natively against bare llama-server (README), one change at a time. q8 KV: Inkling 757 -> 945 prefill,
     // 43 -> 52 decode. ub 1024: +25-50% prefill; 2048 costs Inkling a fifth of its decode. Default fit target (1 GiB):
     // at 256 MiB the Windows driver spills VRAM into shared memory and Qwen4 falls to 135/24 tok/s.
     // No -ngl/-ot: --fit measures the real buffers and offloads from the back, which beat a static plan.
-    '-ctk', 'q8_0', '-ctv', 'q8_0', '-ub', '1024', '-b', '2048',
+    '-ctk', ctk, '-ctv', ctv, '-ub', String(t.ub ?? 1024), '-b', String(Math.max(2048, t.ub ?? 0)),
     '-np', '1']; // one slot gets the whole window; OpenCode's parallel calls overflowed 4 slots sharing it
   // Without mmap, CPU-side weights are repacked for the CPU kernels: Inkling prefill 308 -> 2,163 tok/s. On Windows that
   // mode also commits a host copy of the whole file, and when RAM runs short the experts get paged to disk (decode
@@ -73,13 +78,13 @@ function flags(m, s, g) {
   // whole model is on the GPU: with experts in RAM, verifying drafts drags more of them across (Inkling: 24 vs 31).
   const onGpu = g && m.bytes + 3 * GiB < g.free_mib * 2 ** 20;
   if (s.spec && (m.spec === 'draft-mtp' || (m.draft && onGpu))) {
-    a.push('--spec-type', m.spec, '--spec-draft-n-max', '2', '--spec-draft-sampling', 'probabilistic'); // agents sample at T > 0
+    a.push('--spec-type', m.spec, '--spec-draft-n-max', String(t.draft_n ?? 2), '--spec-draft-sampling', 'probabilistic'); // agents sample at T > 0
     if (m.spec !== 'draft-mtp') a.push('-md', join(m.dir, m.draft), '-ngld', 'all', '-ctkd', 'q8_0', '-ctvd', 'q8_0');
   }
   // Vision projector on the GPU only when the whole model fits there; otherwise its VRAM pushes experts to RAM and slows
   // every token. Qwen4 at 128K: text 1,459/77 tok/s with it on the CPU vs 1,283/73 on the GPU; a screenshot took 15 s both ways.
   if (m.mmproj) a.push('--mmproj', join(m.dir, m.mmproj), ...(onGpu ? [] : ['--no-mmproj-offload']));
-  return [...a, ...s.extra.split(/\s+/).filter(Boolean)];
+  return [...a, ...(t.flags ?? []), ...s.extra.split(/\s+/).filter(Boolean)];
 }
 
 async function stop() {
@@ -87,6 +92,7 @@ async function stop() {
   proc = null;
   if (p && p.exitCode === null) {
     const gone = new Promise((r) => p.once('exit', r));
+    if (p.trt) await trt.stop();
     try { execFileSync('taskkill', ['/PID', String(p.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }); } catch { /* already gone */ }
     await gone;
   }
@@ -96,15 +102,21 @@ async function stop() {
 async function start(id) {
   const m = library().find((x) => x.id === id);
   if (!m) throw new Error(`No downloaded model '${id}'.`);
-  if (!server()) throw new Error('llama.cpp is still installing.');
+  const isTrt = m.engine === 'trt';
+  if (isTrt ? !trt.trt.installed : !server()) throw new Error(isTrt ? "TensorRT isn't installed. Install it on the models screen." : 'llama.cpp is still installing.');
   const hadOne = !!proc;
   await stop();
   if (hadOne) await new Promise((r) => setTimeout(r, 1500)); // let the driver hand the old model's VRAM back
   const s = modelSettings(id);
-  const args = flags(m, s, gpu());
+  const g = gpu();
+  if (isTrt) { // it can't spill into system memory, and dies minutes into loading when short, so say it now
+    const need = trtNeeds(entryFor(m), s.context) / 2 ** 20;
+    if (g && need > g.free_mib) throw new Error(`${m.id} needs ${(need / 1024).toFixed(1)} GB of free GPU memory at ${s.context / 1024}K context, and ${(g.free_mib / 1024).toFixed(1)} GB is free. Close other apps that use the GPU, or lower its context in settings.`);
+  }
+  const p = isTrt ? trt.serve(m, entryFor(m).trt, s.context) : spawn(server(), flags(m, s, g), { windowsHide: true });
+  p.trt = isTrt;
   log.length = 0;
-  appendFileSync(join(LOGS, 'engine.log'), `\n=== ${new Date().toISOString()} llama-server ${args.join(' ')}\n`);
-  const p = spawn(server(), args, { windowsHide: true });
+  appendFileSync(join(LOGS, 'engine.log'), `\n=== ${new Date().toISOString()} ${p.spawnargs.join(' ')}\n`);
   proc = p;
   Object.assign(engine, { state: 'starting', model: m.id, context: s.context, error: null, since: Date.now() });
   const keep = (chunk) => {
@@ -112,6 +124,7 @@ async function start(id) {
     appendFileSync(join(LOGS, 'engine.log'), text);
     log.push(...text.split(/\r?\n/).filter(Boolean));
     log.splice(0, log.length - 60);
+    if (isTrt && text.includes(trt.FATAL) && proc === p) trt.stop(); // the exit handler below reports why
   };
   p.stdout.on('data', keep);
   p.stderr.on('data', keep);
@@ -120,7 +133,7 @@ async function start(id) {
     if (proc !== p) return; // stopped on purpose
     proc = null;
     const why = log.filter((l) => /error|fail|out of memory/i.test(l)).slice(-6).join('\n') || log.slice(-6).join('\n');
-    Object.assign(engine, { state: 'error', error: `llama-server exited (${code}).\n${why}`, since: Date.now() });
+    Object.assign(engine, { state: 'error', error: `${isTrt ? 'TensorRT-LLM' : 'llama-server'} exited (${code}).\n${why}`, since: Date.now() });
   });
   for (;;) { // ready when /health answers 200; loading a 28 GB model from disk takes a while
     const done = await Promise.race([exited.then(() => 'exit'), new Promise((r) => setTimeout(r, 1000))]);
@@ -137,7 +150,9 @@ async function start(id) {
 /** Loads run one after another; a load asked for while the same model is loading waits for that one. */
 export function load(id) {
   pending = id;
-  queue = queue.catch(() => {}).then(() => start(id)).finally(() => { if (pending === id) pending = null; });
+  queue = queue.catch(() => {}).then(() => start(id))
+    .catch((e) => { Object.assign(engine, { state: 'error', model: id, context: null, error: e.message, since: Date.now() }); throw e; })
+    .finally(() => { if (pending === id) pending = null; });
   return queue;
 }
 export function unload() {
@@ -147,7 +162,8 @@ export function unload() {
 
 /** Makes the requested model ready, loading it on demand (like LM Studio's JIT loading). */
 export async function ensure(id) {
-  if (id && id !== pending && id !== engine.model) await load(id);
+  // a crashed or refused load is tried again: the reason (VRAM in use, a driver hiccup) is often gone by the next request
+  if (id && id !== pending && (id !== engine.model || engine.state === 'error')) await load(id).catch(() => {});
   else await queue.catch(() => {});
   if (engine.state !== 'ready') throw new Error(engine.error ?? (engine.model ? `${engine.model} isn't ready.` : 'No model is loaded.'));
   return engine.model;

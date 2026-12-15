@@ -20,9 +20,10 @@ const settings = existsSync(SETTINGS) ? JSON.parse(readFileSync(SETTINGS, 'utf8'
 
 /** context: tokens; spec: speculative decoding when the model has a way to (MTP head or a drafter); extra: raw llama-server flags. */
 export function modelSettings(id) {
-  const s = { context: DEFAULT_CONTEXT, spec: true, extra: '', ...settings.models[id] };
-  const manifest = join(MODELS, id, 'model.json'); // a model trained for 8K can't use the 64K default
-  if (existsSync(manifest)) s.context = Math.min(s.context, JSON.parse(readFileSync(manifest, 'utf8')).context_max ?? Infinity);
+  const manifest = join(MODELS, id, 'model.json');
+  const m = existsSync(manifest) ? JSON.parse(readFileSync(manifest, 'utf8')) : {};
+  const s = { context: m.context ?? DEFAULT_CONTEXT, spec: true, extra: '', ...settings.models[id] }; // catalog models bring their own default
+  s.context = Math.min(s.context, m.context_max ?? Infinity); // a model trained for 8K can't use 64K
   return s;
 }
 export function saveModelSettings(id, patch) {

@@ -3,6 +3,8 @@
   import { api, app, fitText, gb, nameOf } from './app.svelte.js';
 
   let library = $state([]);
+  let picks = $state(null); // GET /api/catalog
+  let kind = $state('llama'); // which engine's picks are listed
   let query = $state('');
   let results = $state(null);
   let open = $state(null); // repo whose quants are listed
@@ -14,10 +16,12 @@
   const llama = $derived(app.status?.llama);
   const downloads = $derived((app.status?.downloads ?? []).filter((d) => d.status !== 'done'));
 
-  const refresh = () => api('/api/library').then((l) => (library = l)).catch((e) => (error = e.message));
+  const trt = $derived(app.status?.trt);
+  const refresh = () => Promise.all([api('/api/library').then((l) => (library = l)), api('/api/catalog').then((c) => (picks = c))]).catch((e) => (error = e.message));
+  const busy = $derived(new Set(downloads.filter((d) => d.status === 'downloading').map((d) => d.id)));
   // re-read the library when a download finishes or the loaded model changes
   const finished = $derived((app.status?.downloads ?? []).filter((d) => d.status === 'done').length);
-  $effect(() => { finished; engine?.model; engine?.state; refresh(); });
+  $effect(() => { finished; engine?.model; engine?.state; trt?.installed; refresh(); });
 
   async function act(fn) {
     error = '';
@@ -68,13 +72,13 @@
 
   <section>
     <h2 class="eyebrow">on this PC</h2>
-    {#if !library.length}<p class="muted">Nothing downloaded yet. Search below.</p>{/if}
+    {#if !library.length}<p class="muted">Nothing downloaded yet. Pick one below.</p>{/if}
     <ul class="rows">
       {#each library as m (m.id)}
         <li>
           <div class="what">
             <b>{nameOf(m)}</b>
-            <span class="muted small">{m.quant} · {gb(m.bytes)} · {fitText[m.fit] ?? ''} · {m.settings.context / 1024}K context</span>
+            <span class="muted small">{m.engine === 'trt' ? 'TensorRT · ' : ''}{m.quant} · {gb(m.bytes)} · {fitText[m.fit] ?? ''} · {m.settings.context / 1024}K context</span>
           </div>
           {#if m.loaded || (engine?.model === m.id && engine.state === 'starting')}
             <button class="pill quiet" onclick={() => act(() => api('/api/unload', 'POST'))}>unload</button>
@@ -107,7 +111,54 @@
   </section>
 
   <section>
-    <h2 class="eyebrow">find on hugging face</h2>
+    <div class="head">
+      <h2 class="eyebrow">picked for your card</h2>
+      <div class="segmented" role="group" aria-label="Engine">
+        <button aria-pressed={kind === 'llama'} onclick={() => (kind = 'llama')}>llama.cpp</button>
+        <button aria-pressed={kind === 'trt'} onclick={() => (kind = 'trt')}>TensorRT</button>
+      </div>
+    </div>
+    {#if kind === 'llama'}
+      <p class="muted small">The best model we found in each size, with settings measured for it. Bigger models are smarter and slower.</p>
+    {:else}
+      <p class="muted small">NVIDIA's own engine. It reads long prompts much faster than llama.cpp, and runs only these models, which must fit on the card whole.</p>
+      {#if trt && !trt.installed}
+        <div class="note card">
+          {#if trt.installing}
+            <p>{trt.step}…</p>
+            <span class="bar"><span style="width: {trt.progress * 100}%"></span></span>
+            <p class="muted small">This takes 10 to 30 minutes, mostly downloading. You can keep using Redline.</p>
+          {:else if picks?.trt.blocker}
+            <p>{picks.trt.blocker}</p>
+          {:else}
+            <p>TensorRT runs in a small Linux environment that Redline sets up and can remove again. It takes about SIZE_GB GB.</p>
+            {#if trt.error}<p class="error-text small">{trt.error}</p>{/if}
+            <button class="pill primary" onclick={() => act(() => api('/api/trt', 'POST'))}>{trt.error ? 'try again' : 'set up TensorRT'}</button>
+          {/if}
+        </div>
+      {/if}
+    {/if}
+    <ul class="rows">
+      {#each (picks?.models ?? []).filter((c) => c.engine === kind) as c (c.id)}
+        <li class:dim={c.fit !== 'gpu' && c.fit !== 'partial'}>
+          <span class="size num">{c.size}</span>
+          <div class="what">
+            <b>{c.name}</b>
+            <span class="small">{c.note}</span>
+            <span class="muted small">{c.quant} · {gb(c.bytes)} · {fitText[c.fit] ?? c.fit}{#if c.context} · {c.context / 1024}K context{/if} · {c.license}</span>
+          </div>
+          {#if c.downloaded}<span class="muted">downloaded</span>
+          {:else if busy.has(c.id)}<span class="muted">downloading</span>
+          {:else if (c.fit === 'gpu' || c.fit === 'partial') && (kind === 'llama' || trt?.installed)}
+            <button class="pill quiet primary" onclick={() => act(() => api('/api/downloads', 'POST', { repo: c.repo, file: c.file }))}>download</button>
+          {/if}
+        </li>
+      {/each}
+    </ul>
+  </section>
+
+  <section>
+    <h2 class="eyebrow">or search hugging face</h2>
     <form onsubmit={find}>
       <input class="field" placeholder="qwen, gemma, inkling…" bind:value={query} aria-label="Search GGUF models" />
       <button class="pill primary">search</button>
@@ -149,7 +200,7 @@
   h2 { margin: 0 0 var(--sp-2); }
   p { margin: 0; }
   .small { font-size: 13px; }
-  .note { padding: var(--sp-4) var(--sp-5); display: flex; flex-direction: column; gap: var(--sp-3); }
+  .note { margin: var(--sp-3) 0; padding: var(--sp-4) var(--sp-5); align-items: flex-start; display: flex; flex-direction: column; gap: var(--sp-3); }
   .engine { font-size: 20px; font-weight: 300; }
   .error-text { color: #ff6b5b; }
   .log { margin: 0; padding: var(--sp-3) var(--sp-4); background: var(--surface); border-radius: var(--r-sm); font-size: 12px; white-space: pre-wrap; max-height: 180px; overflow: auto; }
@@ -159,6 +210,9 @@
   .what b { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .what .bar { margin-top: var(--sp-1); }
   .result .what { min-height: var(--hit); justify-content: center; }
+  .head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0 var(--sp-5); }
+  .size { width: 64px; font-size: 26px; font-weight: 200; letter-spacing: -0.03em; }
+  .head + p { margin-bottom: var(--sp-3); }
   .quants { flex-direction: column; align-items: stretch !important; padding-left: var(--sp-5) !important; }
   .quant { display: flex; align-items: center; gap: var(--sp-4); min-height: var(--hit); }
   .quant .q { width: 160px; }
