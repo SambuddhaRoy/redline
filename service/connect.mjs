@@ -1,15 +1,20 @@
 // Points OpenCode and Hermes Agent at Redline. Each gets one provider entry, `peregrine` (the name both configs
-// already use), listing the downloaded models; nothing else in their configs is touched.
+// already use), listing the downloaded models. OpenCode also gets Redline's guides: coding rules and a design skill.
+// Nothing else in their configs is touched.
 import { execFileSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { PORT, modelSettings } from './config.mjs';
 import { library } from './hub.mjs';
 
 const BASE_URL = `http://127.0.0.1:${PORT}/v1`;
 const OPENCODE = join(homedir(), '.config', 'opencode', 'opencode.json');
 const HERMES = join(process.env.LOCALAPPDATA ?? '', 'hermes', 'bin', 'hermes.exe');
+// Open models default to template-looking UI and unchecked code; these steer them the way Claude Code's prompts do
+const GUIDES = join(dirname(fileURLToPath(import.meta.url)), 'guides').replaceAll('\\', '/');
+const CODING = `${GUIDES}/coding.md`;
 const MARKER = 'Redline (managed)'; // our Hermes entry's name; disconnect only removes an entry carrying it
 
 const run = (exe, args) => execFileSync(exe, args, { encoding: 'utf8', windowsHide: true, timeout: 60_000, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -53,6 +58,10 @@ export function connectOpencode() {
   cfg.provider = { ...cfg.provider, peregrine: { name: 'Redline', npm: '@ai-sdk/openai-compatible',
     options: { baseURL: BASE_URL, timeout: 1_200_000 }, models } }; // a long agent turn on a big prompt takes minutes
   cfg.$schema ??= 'https://opencode.ai/config.json';
+  // ponytail: assumes the list form of both keys, which is what OpenCode writes; a `skills: {paths}` object is left alone
+  const withoutOld = (list) => (Array.isArray(list) ? list.filter((p) => !/\/service\/guides(\/|$)/.test(p)) : list); // an older install's path
+  if (!cfg.skills || Array.isArray(cfg.skills)) cfg.skills = [...(withoutOld(cfg.skills) ?? []), GUIDES];
+  cfg.instructions = [...(withoutOld(cfg.instructions) ?? []), CODING];
   // default to a Redline model only if there's no default, or it's a Redline model that was deleted
   const ids = Object.keys(models);
   if (ids[0] && (!cfg.model || (cfg.model.startsWith('peregrine/') && !models[cfg.model.slice(10)]))) cfg.model = `peregrine/${ids[0]}`;
@@ -74,6 +83,10 @@ export function disconnectOpencode() {
   if (!cfg.provider?.peregrine) return;
   delete cfg.provider.peregrine;
   if (cfg.model?.startsWith('peregrine/')) delete cfg.model;
+  for (const k of ['skills', 'instructions']) if (Array.isArray(cfg[k])) {
+    cfg[k] = cfg[k].filter((p) => p !== GUIDES && p !== CODING);
+    if (!cfg[k].length) delete cfg[k];
+  }
   writeFileSync(OPENCODE, JSON.stringify(cfg, null, 2));
 }
 
