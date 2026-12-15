@@ -3,13 +3,16 @@
 //   http://127.0.0.1:47800/api   management for the desktop app: models, downloads, settings, connections
 //   0.0.0.0:47820 (+ UDP)        phone bridge, guarded by a pairing code
 import { createServer, request as httpRequest } from 'node:http';
-import { ENGINE_PORT, PORT, modelSettings, saveModelSettings } from './config.mjs';
+import { appendFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { ENGINE_PORT, LOGS, PORT, modelSettings, saveModelSettings } from './config.mjs';
 import * as connect from './connect.mjs';
+import { compact } from './compact.mjs';
 import { engine, ensure, gpu, installLlama, llama, load, record, shutdown, speeds, unload } from './engine.mjs';
 import { cancel, download, downloads, fit, library, quants, remove, search } from './hub.mjs';
 import { phoneInfo, startPhone } from './phone.mjs';
 
-const VERSION = '1.0.1';
+const VERSION = '1.0.2';
 // The desktop app's webview, and Vite while working on its UI. Other web pages get no access: a page in your
 // browser could otherwise delete models or rewrite your OpenCode config.
 const ORIGINS = new Set(['http://tauri.localhost', 'tauri://localhost', 'http://localhost:1420']);
@@ -52,6 +55,11 @@ function trimReasoning(messages) {
   for (const m of messages.slice(0, lastUser)) if (m.role === 'assistant') { delete m.reasoning_content; delete m.reasoning; }
 }
 
+const enginePost = async (path, body) => {
+  const r = await fetch(`http://127.0.0.1:${ENGINE_PORT}${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  return { status: r.status, json: await r.json().catch(() => null) };
+};
+
 /** /v1: load the model the request names, then stream llama-server's answer back untouched. */
 async function proxy(req, res, path, b) {
   if (b === undefined) try { b = req.method === 'POST' ? await body(req) : null; } catch (e) { return oaiError(res, 400, e.message); }
@@ -63,6 +71,10 @@ async function proxy(req, res, path, b) {
       if (b.reasoning_effort && effortLevels.has(id)) b.reasoning_effort = nearestEffort(b.reasoning_effort, effortLevels.get(id));
       // older llama-server builds leave reasoning_effort out of the chat template; templates that read it get it here
       if (b.reasoning_effort) b.chat_template_kwargs = { ...b.chat_template_kwargs, reasoning_effort: b.reasoning_effort };
+      if (path === '/v1/chat/completions') {
+        const note = await compact(b, engine.context, enginePost).catch((e) => `compaction failed: ${e.message}`);
+        if (note) appendFileSync(join(LOGS, 'engine.log'), `--- redline: ${note}\n`);
+      }
     }
   } catch (e) {
     return oaiError(res, /No downloaded/.test(e.message) ? 404 : 503, e.message);

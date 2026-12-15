@@ -31,6 +31,7 @@ Redline starts llama-server with flags measured on this machine, not the default
 - When the whole model fits in free RAM, weights load without mmap, so llama.cpp repacks the CPU-side experts for its CPU kernels (Inkling prefill 308 -> 2,163 tok/s in one test). With less RAM free it keeps mmap: on Windows, no-mmap commits a copy of the whole file, and paging that copy to disk cut Inkling's generation to 17 tok/s.
 - `reasoning_effort` from the client reaches the chat template. Templates accept different words (Qwen4 only `low`, `high`, `xhigh`), so when llama-server refuses one, Redline retries with the nearest the model accepts: `max` becomes `xhigh`, `medium` becomes `high`.
 - Reasoning works the way Claude's thinking does: the model keeps it for the tool calls of the current request and drops it once you send a new message. OpenCode sends it back, so the model doesn't lose its plan between tool calls, and the cached conversation still matches what the model wrote, so each tool call reads only the new tokens.
+- Long conversations compact themselves, like Claude Code's autocompact. When a request passes 85% of the context window, the model summarizes the older part and Redline sends that summary plus the recent messages instead, keeping each tool result with its call. Clients keep sending the full history, so Redline remembers the summary and swaps it in on every later request. On Qwen4 a 15K-token conversation compacts in 4 to 9 seconds, because llama-server already has it cached. OpenCode compacts on its own at three quarters of the window, so for OpenCode this is a backstop; it matters for clients that don't compact, which ran into llama-server's "exceeds the available context size" error before.
 
 Measured natively on an RTX 5070 Ti 16 GB, Ryzen 7 9700X, 31 GB RAM, llama.cpp b13171, 64K context, 13-17K-token prompts, 600 tokens out, the second of two runs. "Bare" is `llama-server -m <model> -c 65536 --jinja` with everything else at its defaults. Neither model fits in 16 GB, so part of each sits in system RAM.
 
@@ -131,6 +132,7 @@ Build the app with `mobile/gradlew assembleRelease` (JDK 17+, Android SDK 37).
 
 ```powershell
 node service/redline.mjs          # the service alone
+node service/compact.test.mjs     # autocompact against a fake llama-server
 cd app; npm run tauri dev         # the app, which starts its own service
 ```
 

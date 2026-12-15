@@ -1,6 +1,6 @@
 [package]
 name = "peregrine"
-version = "1.0.1"
+version = "1.0.2"
 description = "Fast local inference for OpenCode and Hermes"
 license-file = "../../LICENSE"
 authors = []
