@@ -149,6 +149,14 @@ c.change({ auto: true });
 await c.sync();
 assert.ok(existsSync(at(vibe)));
 
+// Uninstalling takes everything out; a reinstall brings back what was connected, and only that
+await c.disconnect('pi');
+const had = Object.entries(await state()).filter(([, h]) => h.connected).map(([id]) => id);
+await c.quit();
+assert.ok(had.length > 2 && Object.values(await state()).every((h) => !h.connected));
+await c.sync();
+assert.deepEqual(Object.entries(await state()).filter(([, h]) => h.connected).map(([id]) => id), had);
+
 // Everything out, and it stays out. A file by our name that Redline never wrote isn't ours to delete
 put('Roaming/Block/goose/config/custom_providers/custom_redline.json', '{}');
 put(CP, theirs[CP]);

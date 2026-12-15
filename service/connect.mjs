@@ -99,6 +99,12 @@ export const disconnectAll = () => locked(async () => {
   if (left.length) throw new Error(left.map((h) => `${h.name}: ${errors.get(h.id)}`).join('\n'));
 });
 
+/** For the uninstaller: out of everything, but what the user turned on and off stays remembered for a reinstall. */
+export const quit = async () => {
+  const before = Object.fromEntries(Object.entries(links.harnesses).map(([id, v]) => [id, v === true ? 'joining' : v]));
+  try { await disconnectAll(); } finally { saveLinks({ harnesses: before }); }
+};
+
 /** auto: connect by itself or not; seen: the user has read which ones it connected. */
 export function change({ auto, seen }) {
   saveLinks({ ...(typeof auto === 'boolean' && { auto }), ...(seen && { fresh: [] }) });

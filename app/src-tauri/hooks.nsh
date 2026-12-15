@@ -1,0 +1,12 @@
+; Uninstalling takes Redline out of the coding agents' configs. Not for updates, which run the uninstaller as well.
+!macro NSIS_HOOK_PREUNINSTALL
+  ${If} $UpdateMode <> 1
+    DetailPrint "Disconnecting coding agents..."
+    ${If} $DeleteAppDataCheckboxState = 1
+      nsExec::Exec /TIMEOUT=120000 'node "$INSTDIR\service\uninstall.mjs" all'
+    ${Else}
+      nsExec::Exec /TIMEOUT=60000 'node "$INSTDIR\service\uninstall.mjs"'
+    ${EndIf}
+    Pop $0
+  ${EndIf}
+!macroend

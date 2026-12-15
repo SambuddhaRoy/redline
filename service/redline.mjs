@@ -143,6 +143,12 @@ const routes = {
   'POST /api/unload': () => unload(),
   'GET /api/search': ({ q }) => search(q.get('q') ?? ''),
   'GET /api/catalog': async () => ({ models: catalog(gpu(), await trt.computeCap()), trt: { ...trt.trt, blocker: trt.trt.installed ? null : await trt.blocker() } }),
+  'POST /api/uninstall': async ({ b }) => { // see uninstall.mjs
+    await unload();
+    await connect.quit().catch((e) => console.log(e.message));
+    if (b?.all) await trt.uninstall();
+    setTimeout(() => process.exit(0), 300);
+  },
   'POST /api/trt': () => { trt.install(); return trt.trt; },
   'DELETE /api/trt': async () => { if (library().find((m) => m.id === engine.model)?.engine === 'trt') await unload(); await trt.uninstall(); },
   'GET /api/quants': ({ q }) => quants(q.get('repo'), gpu()),

@@ -112,13 +112,21 @@ export function serve(m, t, context) {
     guided_decoding_backend: 'xgrammar', // otherwise response_format is ignored without an error
     kv_cache_config: kv, ...t.config,
   }, null, 1));
-  return spawn('wsl.exe', ['-d', DISTRO, '-u', 'root', '--cd', '/', '--exec', 'env',
+  const p = spawn('wsl.exe', ['-d', DISTRO, '-u', 'root', '--cd', '/', '--exec', 'env',
     'CUDA_HOME=/usr/local/cuda', 'PATH=/usr/local/cuda/bin:/opt/redline/venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/lib/wsl/lib',
     'TRTLLM_NO_USAGE_STATS=1', 'DO_NOT_TRACK=1', 'HF_HUB_OFFLINE=1', 'PYTORCH_ALLOC_CONF=expandable_segments:True', 'OMPI_ALLOW_RUN_AS_ROOT=1', 'OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1',
     'TORCHINDUCTOR_CACHE_DIR=/opt/redline/cache',
-    'trtllm-serve', toWsl(m.dir), '--host', '127.0.0.1', '--port', String(ENGINE_PORT), '--served_model_name', m.id,
+    'sh', '-ec', UNPACK, 'sh', `${m.id} ${m.sha}`,
+    'trtllm-serve', MODEL, '--host', '127.0.0.1', '--port', String(ENGINE_PORT), '--served_model_name', m.id,
     '--max_seq_len', String(context), '--config', toWsl(cfg), '--generation-config', 'auto', '--no-telemetry', ...t.args], { env, windowsHide: true });
+  const tar = spawn(join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'tar.exe'), ['-cf', '-', '-C', m.dir, '.'], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+  pipeline(tar.stdout, p.stdin).catch(() => tar.kill()); // Linux closes its end right away when it has the model already
+  return p;
 }
+// WSL reads Windows files at 130 MB/s, and 520 MB/s through a pipe. So the model comes in as a tar stream and the last
+// one stays on the Linux disk: one model's worth of space, and the next start skips the copy.
+const MODEL = '/opt/redline/model';
+const UNPACK = `if [ "$(cat ${MODEL}.id 2>/dev/null)" != "$1" ]; then rm -rf ${MODEL} ${MODEL}.id; mkdir ${MODEL}; tar -xf - -C ${MODEL}; echo "$1" > ${MODEL}.id; fi; shift; exec "$@" </dev/null`;
 /** Stopping the distro ends the engine and its MPI workers and gives the GPU and the RAM back in one go. */
 export const stop = () => wsl(['--terminate', DISTRO]).catch(() => {});
 export const FATAL = 'Error in event loop'; // its executor thread died; /health still answers, but every request hangs

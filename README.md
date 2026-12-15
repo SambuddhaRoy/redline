@@ -6,7 +6,7 @@ Redline runs GGUF models on your NVIDIA GPU with llama.cpp, tuned for agent work
 - `app/`: the desktop app (Tauri 2 + Svelte). It downloads models, sets them up and shows which agents are connected. There's no chat in it; you chat in your agent or on the phone.
 - `mobile/`: the Android app.
 
-Everything lives in `%USERPROFILE%\.redline`: `models\`, the llama.cpp build in `llama\`, `logs\` and `settings.json`. Uninstalling the app leaves it there.
+Everything lives in `%USERPROFILE%\.redline`: `models\`, the llama.cpp build in `llama\`, `logs\` and `settings.json`. Uninstalling the app leaves it there, and takes Redline out of your agents' configs. Tick "delete the application data" to remove TensorRT's Linux environment as well.
 
 ## How it fits together
 
@@ -87,7 +87,7 @@ What it adds is one provider named Redline with your models, their context and o
 | Codex CLI | its own files, `redline.config.toml` and `redline-models.json` in `~/.codex` | `codex --profile redline` |
 | Claude Code | nothing in its settings; a command in `~/.redline/bin` | copy the command from the connect screen |
 
-How it edits files that aren't its own: it reads the file again right before writing, writes only when something changes, swaps the new file in whole, and leaves one `.bak-redline` copy from before its first edit. The copy can hold your API keys, like the original. A file with comments, one that doesn't parse or one that's read-only stays untouched; the connect screen says which file and why, and Redline tries again every five minutes. Disconnecting removes only Redline's entry; if nothing else changed since, the file is byte for byte what it was and the copy goes too. `curl.exe -X DELETE http://127.0.0.1:47800/api/connect` disconnects everything. Do that before deleting Redline for good, because uninstalling the app doesn't touch the agents' configs.
+How it edits files that aren't its own: it reads the file again right before writing, writes only when something changes, swaps the new file in whole, and leaves one `.bak-redline` copy from before its first edit. The copy can hold your API keys, like the original. A file with comments, one that doesn't parse or one that's read-only stays untouched; the connect screen says which file and why, and Redline tries again every five minutes. Disconnecting removes only Redline's entry; if nothing else changed since, the file is byte for byte what it was and the copy goes too. `curl.exe -X DELETE http://127.0.0.1:47800/api/connect` disconnects everything. Uninstalling the app does it for you.
 
 Some details per agent:
 
