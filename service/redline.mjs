@@ -12,7 +12,7 @@ import { engine, ensure, gpu, installLlama, llama, load, record, shutdown, speed
 import { cancel, download, downloads, fit, library, quants, remove, search } from './hub.mjs';
 import { phoneInfo, startPhone } from './phone.mjs';
 
-const VERSION = '1.0.2';
+const VERSION = '1.0.3';
 let active = 0; // /v1 requests in flight
 // The desktop app's webview, and Vite while working on its UI. Other web pages get no access: a page in your
 // browser could otherwise delete models or rewrite your OpenCode config.

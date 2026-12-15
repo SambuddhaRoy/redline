@@ -102,8 +102,10 @@ const readJson = (path, empty) => {
   try { return JSON.parse(readFileSync(path, 'utf8')); } catch { throw new Error(`${path} isn't valid JSON; fix it in Cline first.`); }
 };
 const clineConnected = () => { // a provider added in Cline's own form has no context sizes, so it doesn't count
-  const r = existsSync(CLINE_MODELS) && readJson(CLINE_MODELS, {}).providers?.redline;
-  return r?.provider?.baseUrl === BASE_URL && Object.values(r.models ?? {}).every((m) => m.contextWindow);
+  try {
+    const r = readJson(CLINE_MODELS, {}).providers?.redline;
+    return r?.provider?.baseUrl === BASE_URL && Object.values(r.models ?? {}).every((m) => m.contextWindow);
+  } catch { return false; } // unreadable: connecting shows why
 };
 
 export function connectCline() {
