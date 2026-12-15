@@ -9,7 +9,7 @@ import { ENGINE_PORT, LOGS, PORT, modelSettings, saveModelSettings } from './con
 import * as connect from './connect.mjs';
 import { entryFor } from './catalog.mjs';
 import { compact } from './compact.mjs';
-import { engine, ensure, gpu, installLlama, llama, load, record, shutdown, speeds, unload } from './engine.mjs';
+import { engine, ensure, gpu, inflight, installLlama, llama, load, record, shutdown, speeds, unload } from './engine.mjs';
 import { cancel, catalog, download, downloads, fit, library, quants, remove, search } from './hub.mjs';
 import { phoneInfo, startPhone } from './phone.mjs';
 import * as trt from './trt.mjs';
@@ -111,10 +111,12 @@ async function proxy(req, res, path, b) {
       if (b?.stream && wrote > 1) record({ predicted_n: wrote, predicted_per_second: (wrote - 1) / ((Date.now() - first) / 1000 || 1),
         prompt_n: read, prompt_per_second: read / ((first - sent) / 1000 || 1) });
     });
+    r.on('error', () => res.destroy()); // cut off mid-answer: the agent must see a broken stream, not a short answer
     r.pipe(res);
   });
   up.on('error', (e) => (res.headersSent ? res.destroy() : oaiError(res, 503, `The engine isn't answering: ${e.message}`)));
-  req.on('close', () => { if (!res.writableEnded) up.destroy(); }); // client hung up: stop generating
+  inflight.add(up);
+  res.on('close', () => { inflight.delete(up); if (!res.writableFinished) up.destroy(); }); // client hung up: stop generating
   up.end(data);
 }
 

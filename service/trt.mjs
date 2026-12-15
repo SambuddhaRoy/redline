@@ -107,14 +107,14 @@ export function serve(m, t, context) {
   const cfg = join(DIR, 'serve.yaml'); // JSON is YAML
   writeFileSync(cfg, JSON.stringify({
     max_batch_size: 4, // an agent plus a few parallel sub-tasks
-    max_num_tokens: 8192, enable_chunked_prefill: true, // without chunking, prompts over max_num_tokens are refused
+    max_num_tokens: 4096, enable_chunked_prefill: true, // without chunking, longer prompts are refused; 8192 runs Ornith 9B out of memory on 16 GB
     cuda_graph_config: { batch_sizes: [1, 2, 4], enable_padding: true }, // the default captures 34 graphs
     guided_decoding_backend: 'xgrammar', // otherwise response_format is ignored without an error
     kv_cache_config: kv, ...t.config,
   }, null, 1));
   return spawn('wsl.exe', ['-d', DISTRO, '-u', 'root', '--cd', '/', '--exec', 'env',
     'CUDA_HOME=/usr/local/cuda', 'PATH=/usr/local/cuda/bin:/opt/redline/venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/lib/wsl/lib',
-    'TRTLLM_NO_USAGE_STATS=1', 'DO_NOT_TRACK=1', 'HF_HUB_OFFLINE=1', 'OMPI_ALLOW_RUN_AS_ROOT=1', 'OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1',
+    'TRTLLM_NO_USAGE_STATS=1', 'DO_NOT_TRACK=1', 'HF_HUB_OFFLINE=1', 'PYTORCH_ALLOC_CONF=expandable_segments:True', 'OMPI_ALLOW_RUN_AS_ROOT=1', 'OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1',
     'TORCHINDUCTOR_CACHE_DIR=/opt/redline/cache',
     'trtllm-serve', toWsl(m.dir), '--host', '127.0.0.1', '--port', String(ENGINE_PORT), '--served_model_name', m.id,
     '--max_seq_len', String(context), '--config', toWsl(cfg), '--generation-config', 'auto', '--no-telemetry', ...t.args], { env, windowsHide: true });

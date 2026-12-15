@@ -12,6 +12,7 @@ import * as trt from './trt.mjs';
 export const engine = { state: 'stopped', model: null, context: null, error: null, since: Date.now(), last_request: null };
 export const llama = { tag: null, installing: false, progress: 0, error: null };
 const log = []; // last lines of the engine's output, for errors
+export const inflight = new Set(); // requests the engine is answering. WSL keeps their sockets open after the engine is gone
 let proc = null, queue = Promise.resolve(), pending = null;
 
 const CURRENT = join(LLAMA, 'current.txt');
@@ -130,6 +131,7 @@ async function start(id) {
   p.stderr.on('data', keep);
   const exited = new Promise((r) => p.once('exit', r));
   p.once('exit', (code) => {
+    for (const up of inflight) up.destroy(new Error('it stopped'));
     if (proc !== p) return; // stopped on purpose
     proc = null;
     const why = log.filter((l) => /error|fail|out of memory/i.test(l)).slice(-6).join('\n') || log.slice(-6).join('\n');
