@@ -131,7 +131,7 @@
           {:else if picks?.trt.blocker}
             <p>{picks.trt.blocker}</p>
           {:else}
-            <p>TensorRT runs in a small Linux environment that Redline sets up and can remove again. It takes about SIZE_GB GB.</p>
+            <p>TensorRT runs in a small Linux environment that Redline sets up and can remove again. It takes about 18 GB, plus a copy of the model you last ran on it.</p>
             {#if trt.error}<p class="error-text small">{trt.error}</p>{/if}
             <button class="pill primary" onclick={() => act(() => api('/api/trt', 'POST'))}>{trt.error ? 'try again' : 'set up TensorRT'}</button>
           {/if}

@@ -3,6 +3,10 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+// release.ps1 passes the app's version and makes the key. Without them this is a local build signed with the debug key.
+val redline = (findProperty("redlineVersion") as String?) ?: "0.0.1"
+val key = File(System.getProperty("user.home"), ".tauri/redline-android.jks")
+
 android {
     namespace = "app.redline.remote"
     compileSdk = 37
@@ -11,15 +15,17 @@ android {
         applicationId = "app.redline.remote"
         minSdk = 30
         targetSdk = 36
-        versionCode = 2
-        versionName = "0.2.0"
+        versionCode = redline.split(".").fold(0) { n, part -> n * 100 + part.toInt() } // 1.2.3 -> 10203
+        versionName = redline
     }
+    // the password is no secret: the file is what has to stay private, like redline.key next to it
+    if (key.exists()) signingConfigs.create("redline") { storeFile = key; storePassword = "redline"; keyAlias = "redline"; keyPassword = "redline" }
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
-            signingConfig = signingConfigs.getByName("debug") // ponytail: sideloaded onto one phone
+            signingConfig = signingConfigs.findByName("redline") ?: signingConfigs.getByName("debug")
         }
     }
     compileOptions {

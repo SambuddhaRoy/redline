@@ -108,7 +108,7 @@ More harnesses go in `~/.redline-remote.json`:
 { "harnesses": { "claude": { "name": "Claude Code", "command": ["npx", "-y", "@zed-industries/claude-code-acp"] } } }
 ```
 
-Build the app with `mobile/gradlew assembleRelease` (JDK 17+, Android SDK 37).
+The app is `Redline-Android.apk` on the [releases page](https://github.com/SambuddhaRoy/redline/releases/latest) (Android 11 or newer). To build it yourself: `mobile/gradlew assembleRelease` (JDK 17+, Android SDK 37).
 
 ## Running in the background
 

@@ -34,6 +34,8 @@ p[data-in], .lane[data-in], .device[data-in] { display: block; }
 .lead { font-size: clamp(18px, 1.55vw, 23px); line-height: 1.45; max-width: 33em; margin-top: 34px; text-wrap: pretty; }
 .quiet { color: var(--grey); font-size: 16px; max-width: 37em; }
 .lead + .quiet { margin-top: 14px; }
+.quiet a { color: var(--ink); border-bottom: 1px solid var(--grey); }
+.quiet a:hover { color: var(--lime); border-color: var(--lime); }
 .link { color: var(--lime); text-decoration: underline; text-underline-offset: 5px; text-decoration-thickness: 1px; }
 .link:hover { text-decoration-thickness: 2px; }
 
