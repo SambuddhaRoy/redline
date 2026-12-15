@@ -145,7 +145,7 @@
           <div class="what">
             <b>{c.name}</b>
             <span class="small">{c.note}</span>
-            <span class="muted small">{c.quant} · {gb(c.bytes)} · {fitText[c.fit] ?? c.fit}{#if c.context} · {c.context / 1024}K context{/if} · {c.license}</span>
+            <span class="muted small">{c.quant} · {gb(c.bytes)} · {fitText[c.fit] ?? c.fit} · {c.context ? `${c.context / 1024}K context · ` : ''}{c.license}</span>
           </div>
           {#if c.downloaded}<span class="muted">downloaded</span>
           {:else if busy.has(c.id)}<span class="muted">downloading</span>

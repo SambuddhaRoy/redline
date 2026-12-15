@@ -1,0 +1,29 @@
+// node service/catalog.test.mjs  (needs the network): every pick still exists with the size we list, and fits the cards we say it does
+import assert from 'node:assert/strict';
+import { CATALOG, trtContext } from './catalog.mjs';
+import { GiB } from './config.mjs';
+
+const card = (gb) => ({ total_mib: gb * 1024 - 80 }); // drivers report a little under the round number
+for (const c of CATALOG) {
+  const info = async (repo) => {
+    const r = await fetch(`https://huggingface.co/api/models/${repo}?blobs=true`);
+    assert.ok(r.ok, `${repo}: ${r.status}`);
+    const j = await r.json();
+    assert.ok(!j.gated, `${repo} wants a login`);
+    return { sizes: Object.fromEntries(j.siblings.map((s) => [s.rfilename, s.size])), license: j.cardData?.license_name ?? j.cardData?.license };
+  };
+  const { sizes, license } = await info(c.repo);
+  if (c.engine === 'trt') {
+    const weights = Object.entries(sizes).filter(([f]) => /^[^/]*\.safetensors$/.test(f)).reduce((n, [, s]) => n + s, 0);
+    assert.equal(weights, c.bytes, c.repo);
+    assert.ok(trtContext(c, card(16)) >= c.context, `${c.repo} doesn't fit 16 GB at its default context`);
+  } else {
+    for (const f of c.files) {
+      const all = f.file.includes('-00001-of-') ? Object.keys(sizes).filter((s) => s.startsWith(f.file.split('-00001-of-')[0])) : [f.file];
+      assert.equal(all.reduce((n, s) => n + sizes[s], 0), f.bytes, `${c.repo} ${f.file}`);
+    }
+    if (c.draft) assert.ok((await info(c.draft.repo)).sizes[c.draft.file], `${c.draft.repo} ${c.draft.file}`);
+  }
+  console.log(c.engine.padEnd(5), c.size.padEnd(4), c.repo, '|', license, '|', c.license);
+}
+assert.equal(trtContext(CATALOG.find((c) => c.repo.includes('Qwen3-14B')), card(12)), 0);

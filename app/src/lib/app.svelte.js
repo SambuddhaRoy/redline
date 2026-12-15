@@ -1,5 +1,5 @@
 // App state and the client for the Redline service (service/redline.mjs on 127.0.0.1:47800).
-const BASE = 'http://127.0.0.1:47800';
+const BASE = import.meta.env.VITE_API ?? 'http://127.0.0.1:47800'; // VITE_API: a test service
 export const inApp = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 
 export const app = $state({
