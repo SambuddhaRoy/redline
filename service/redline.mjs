@@ -52,17 +52,17 @@ function nearestEffort(want, levels) {
  *  Clients that send reasoning back (OpenCode with `interleaved`) would otherwise fill the window with old thoughts. */
 function trimReasoning(messages) {
   if (!Array.isArray(messages)) return;
-  const lastUser = messages.findLastIndex((m) => m.role === 'user');
-  for (const m of messages.slice(0, lastUser)) if (m.role === 'assistant') { delete m.reasoning_content; delete m.reasoning; }
+  const lastUser = messages.findLastIndex((m) => m?.role === 'user');
+  for (const m of messages.slice(0, lastUser)) if (m?.role === 'assistant') { delete m.reasoning_content; delete m.reasoning; }
 }
 
 /** Codex speaks the Responses API, and llama-server answers 400 to every item type it doesn't know. Tools announced
  *  mid-conversation join the others; the rest only means something to OpenAI's servers. */
 function tidyResponses(b) {
   if (!Array.isArray(b.input)) return;
-  const extra = b.input.flatMap((i) => (i.type === 'additional_tools' ? i.tools ?? [] : [])).filter((t) => t.type === 'function');
+  const extra = b.input.flatMap((i) => (i?.type === 'additional_tools' ? i.tools ?? [] : [])).filter((t) => t?.type === 'function');
   if (extra.length) b.tools = [...(b.tools ?? []), ...extra];
-  b.input = b.input.filter((i) => ['message', 'function_call', 'function_call_output'].includes(i.type ?? 'message')
+  b.input = b.input.filter((i) => !i || ['message', 'function_call', 'function_call_output'].includes(i.type ?? 'message')
     || (i.type === 'reasoning' && Array.isArray(i.content)));
 }
 
@@ -73,17 +73,18 @@ const enginePost = async (path, body) => {
 
 /** /v1: load the model the request names, then stream llama-server's answer back untouched. */
 async function proxy(req, res, path, b) {
+  const route = path.split('?')[0];
   if (b === undefined) try { b = req.method === 'POST' ? await body(req) : null; } catch (e) { return oaiError(res, 400, e.message); }
   try {
     const id = await ensure(b?.model ?? engine.model ?? library()[0]?.id);
     if (b) {
       b.model = id;
       trimReasoning(b.messages);
-      if (path === '/v1/responses') tidyResponses(b);
+      if (route === '/v1/responses') tidyResponses(b);
       if (b.reasoning_effort && effortLevels.has(id)) b.reasoning_effort = nearestEffort(b.reasoning_effort, effortLevels.get(id));
       // older llama-server builds leave reasoning_effort out of the chat template; templates that read it get it here
       if (b.reasoning_effort) b.chat_template_kwargs = { ...b.chat_template_kwargs, reasoning_effort: b.reasoning_effort };
-      if (path === '/v1/chat/completions') {
+      if (route === '/v1/chat/completions') {
         const note = await compact(b, engine.context, enginePost).catch((e) => `compaction failed: ${e.message}`);
         if (note) appendFileSync(join(LOGS, 'engine.log'), `--- redline: ${note}\n`);
       }
