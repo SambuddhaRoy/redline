@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual, promisify } from 'node:util';
 import { HOME, PORT } from './config.mjs';
 import { app, extension, genuine, program } from './detect.mjs';
-import { dropFile, dropJson, edit, editJson, load, peek, read } from './edit.mjs';
+import { dropFile, dropJson, edit, editJson, isObject, load, peek, read, settle } from './edit.mjs';
 
 const HOST = `http://127.0.0.1:${PORT}`;
 export const BASE_URL = `${HOST}/v1`;
@@ -30,6 +30,7 @@ const dropEntry = (cfg, section, id) => {
   delete cfg[section][id];
   if (!Object.keys(cfg[section]).length) delete cfg[section];
 };
+const byId = (list, id) => (Array.isArray(list) ? list.find((x) => x?.id === id) : undefined);
 /** A harness that reads a whole file of ours. */
 const ownFile = (path, text) => ({
   connected: () => { try { return !!read(path)?.includes(HOST); } catch { return false; } },
@@ -40,7 +41,7 @@ const ownFile = (path, text) => ({
 // ---------- OpenCode ----------
 // opencode.jsonc may sit beside this file; OpenCode merges the two, so ours stays plain JSON and theirs keeps its comments.
 const OPENCODE = join(env.OPENCODE_CONFIG_DIR || join(XDG, 'opencode'), 'opencode.json');
-const aiSdk = (old, models) => ({ name: 'Redline', npm: '@ai-sdk/openai-compatible',
+const aiSdk = (old, models) => ({ ...old, name: 'Redline', npm: '@ai-sdk/openai-compatible',
   // loading a model and reading a big prompt takes minutes before the first byte
   options: { timeout: 1_200_000, headerTimeout: 1_200_000, ...old?.options, baseURL: BASE_URL },
   models: Object.fromEntries(models.map((m) => [m.id, {
@@ -53,13 +54,20 @@ const aiSdk = (old, models) => ({ name: 'Redline', npm: '@ai-sdk/openai-compatib
     attachment: m.vision, modalities: { input: m.vision ? ['text', 'image'] : ['text'], output: ['text'] },
   }])) });
 const dropDefaults = (cfg, keep = []) => { // a default can't point at a model that's gone
-  for (const k of ['model', 'small_model']) if (typeof cfg[k] === 'string' && cfg[k].startsWith('peregrine/') && !keep.includes(cfg[k].slice(10))) delete cfg[k];
+  for (const k of ['model', 'small_model']) { // "peregrine/<id>", "peregrine/<id>#<effort>" or { providerID, model, variant }
+    const id = typeof cfg[k] === 'string' ? cfg[k].match(/^peregrine\/([^#]*)/)?.[1] : cfg[k]?.providerID === 'peregrine' ? cfg[k].model : undefined;
+    if (id !== undefined && !keep.includes(id)) delete cfg[k];
+  }
 };
 
 // Open models default to template-looking UI and unchecked code; these steer them the way Claude Code's prompts do.
 // They apply to every model in OpenCode, so the user turns them on.
 const GUIDES = join(dirname(fileURLToPath(import.meta.url)), 'guides').replaceAll('\\', '/');
-const ours = (p) => typeof p === 'string' && /\/service\/guides(\/|$)/.test(p); // this install's path or an older one's
+// This install's path or an older one's. A project can have a service/guides of its own, but not with our skill in it.
+const ours = (p) => {
+  const dir = typeof p === 'string' && p.match(/^([a-z]:.*\/service\/guides)(\/coding\.md)?$/i)?.[1];
+  return !!dir && (!existsSync(dir) || existsSync(`${dir}/frontend-design/SKILL.md`));
+};
 const skillList = (cfg) => (Array.isArray(cfg.skills) ? cfg.skills : cfg.skills?.paths);
 const hasGuides = (cfg) => [skillList(cfg), cfg.instructions].some((l) => Array.isArray(l) && l.some(ours));
 function setGuides(cfg, on) {
@@ -78,7 +86,7 @@ const opencode = {
   detect: () => !!program('opencode') || app('opencode'),
   connected: () => peek(OPENCODE).provider?.peregrine?.options?.baseURL === BASE_URL,
   connect: (models) => editJson(OPENCODE, (cfg) => {
-    if (!Object.keys(cfg).length) cfg.$schema = 'https://opencode.ai/config.json';
+    if (!existsSync(OPENCODE)) cfg.$schema = 'https://opencode.ai/config.json';
     const p = object(cfg, 'provider', OPENCODE);
     p.peregrine = aiSdk(p.peregrine, models);
     dropDefaults(cfg, models.map((m) => m.id));
@@ -104,7 +112,7 @@ const kilo = {
   connect(models) {
     const path = KILO.find(inKilo) ?? KILO.find((f) => existsSync(f)) ?? KILO[0];
     editJson(path, (cfg) => {
-      if (!Object.keys(cfg).length) cfg.$schema = 'https://app.kilo.ai/config.json';
+      if (!existsSync(path)) cfg.$schema = 'https://app.kilo.ai/config.json';
       const p = object(cfg, 'provider', path);
       p.redline = aiSdk(p.redline, models);
     });
@@ -119,47 +127,68 @@ const CLINE = join(env.CLINE_DATA_DIR || join(env.CLINE_DIR || join(home, '.clin
 const CLINE_MODELS = join(CLINE, 'models.json'), CLINE_PROVIDERS = join(CLINE, 'providers.json');
 // Cline reads a file that fails its checks as an empty one, then saves that over it: every other provider and its key
 // would be gone. So a file it can't read stays as it is.
-const ISO = /^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d+)?)?Z$/;
-const clineEntry = (e) => typeof e?.settings?.provider === 'string' && ISO.test(e.updatedAt) && [undefined, 'manual', 'oauth', 'migration'].includes(e.tokenSource)
-  && (e.settings.baseUrl === undefined || URL.canParse(e.settings.baseUrl));
-function checkCline(path, entry) {
+// These are the checks of Cline 3.0.76 (@cline/core, StoredProviderSettingsSchema); it ignores keys it doesn't know.
+const str = (v) => typeof v === 'string', filled = (v) => str(v) && v !== '', bool = (v) => typeof v === 'boolean';
+const count = (v) => Number.isSafeInteger(v) && v > 0, address = (v) => str(v) && URL.canParse(v), slug = (v) => str(v) && /^[a-z0-9][a-z0-9-]*$/i.test(v);
+const when = (v) => str(v) && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z$/.test(v) && new Date(Date.parse(v) || 0).toISOString().slice(0, 19) === v.slice(0, 19); // no February 30
+const oneOf = (words) => (v) => words.split(' ').includes(v);
+const each = (ok) => (v) => isObject(v) && Object.values(v).every(ok);
+const all = (keys, ok) => Object.fromEntries(keys.split(' ').map((k) => [k, ok]));
+const shape = (keys, ...needed) => (v) => isObject(v) && needed.every((k) => v[k] !== undefined) && Object.entries(keys).every(([k, ok]) => v[k] === undefined || ok(v[k]));
+const clineEntry = shape({ updatedAt: when, tokenSource: oneOf('manual oauth migration'), settings: shape({
+  provider: slug, routingProviderId: slug, baseUrl: address, headers: each(str), ...all('apiKey model region', str), ...all('maxTokens contextWindow timeout', count),
+  protocol: oneOf('anthropic gemini openai-chat openai-responses openai-r1 ai-sdk'), apiLine: oneOf('china international'),
+  client: oneOf('anthropic ai-sdk ai-sdk-community openai openai-compatible openai-r1 gemini bedrock custom fetch vertex'),
+  capabilities: (v) => Array.isArray(v) && v.every(oneOf('reasoning prompt-cache streaming tools vision computer-use oauth popular')),
+  auth: shape({ ...all('apiKey accessToken refreshToken accountId organizationId organizationName memberId', str), expiresAt: count, metadata: isObject }),
+  reasoning: shape({ enabled: bool, effort: oneOf('none minimal low medium high xhigh max'), budgetTokens: count }),
+  aws: shape({ ...all('accessKey secretKey sessionToken region profile customModelBaseId', str), ...all('usePromptCache useCrossRegionInference useGlobalInference', bool),
+    authentication: oneOf('iam api-key apikey profile'), endpoint: address }),
+  gcp: shape(all('projectId region', str)), azure: shape({ apiVersion: str, useIdentity: bool }),
+  sap: shape({ ...all('clientId clientSecret resourceGroup deploymentId', str), tokenUrl: address, useOrchestrationMode: bool, api: oneOf('orchestration foundation-models'), defaultSettings: isObject }),
+  oca: shape({ mode: oneOf('internal external'), usePromptCache: bool }),
+  modelCatalog: shape({ ...all('loadLatestOnInit includeClineCloudModels loadPrivateOnAuth failOnError', bool), url: address, cacheTtlMs: count }),
+}, 'provider') }, 'settings', 'updatedAt');
+const clineFrame = { lastUsedProvider: filled, modes: shape({ voiceInput: shape({ providerId: filled, modelId: filled }, 'providerId', 'modelId') }), repairs: shape({ bedrockProfile: bool }) };
+function checkCline(path, frame = {}, entry = () => true) { // models.json drops a bad entry alone, so only its frame counts
   const f = load(path);
   if (!Object.keys(f).length) return;
-  const bad = f.version !== 1 ? 'version' : !f.providers || typeof f.providers !== 'object' ? 'providers' : f.lastUsedProvider === '' ? 'lastUsedProvider'
-    : Object.keys(f.providers).find((id) => id !== 'redline' && !entry(f.providers[id]));
-  if (bad) throw new Error(`Cline can't read ${path}: "${bad}" isn't what it expects. Redline changed nothing. Fix or remove that part, then connect again.`);
+  if (read(path).startsWith('\uFEFF')) throw new Error(`Cline can't read ${path}: it starts with a byte order mark. Redline changed nothing. Save it as UTF-8 without BOM so Redline can try again.`);
+  const bad = f.version !== 1 ? 'version' : !isObject(f.providers) ? 'providers' : Object.keys(frame).find((k) => f[k] !== undefined && !frame[k](f[k]))
+    ?? Object.keys(f.providers).find((id) => id !== 'redline' && !entry(f.providers[id]));
+  if (bad) throw new Error(`Cline can't read ${path}: "${bad}" isn't what it expects. Redline changed nothing. Fix or remove that part so Redline can try again.`);
 }
+const checkClineFiles = () => { checkCline(CLINE_MODELS); checkCline(CLINE_PROVIDERS, clineFrame, clineEntry); };
 const cline = {
   id: 'cline', name: 'Cline', what: 'Adds a Redline provider with each model\'s context size, so Cline compacts on time. Restart Cline to see it.',
   detect: () => !!program('cline') || app('cline') || extension('saoudrizwan.claude-dev'),
   connected() { // a provider added in Cline's own form has no context sizes, so it doesn't count
-    const r = peek(CLINE_MODELS).providers?.redline;
-    return r?.provider?.baseUrl === BASE_URL && Object.values(r.models ?? {}).every((m) => m.contextWindow);
+    const r = peek(CLINE_MODELS).providers?.redline, p = peek(CLINE_PROVIDERS).providers?.redline;
+    if (r?.provider?.baseUrl !== BASE_URL || !Object.values(r.models ?? {}).every((m) => m.contextWindow) || !clineEntry(p) || (p.settings.baseUrl ?? BASE_URL) !== BASE_URL) return false;
+    checkClineFiles(); // throws when Cline sees nothing in them
+    return true;
   },
   connect(models) {
-    checkCline(CLINE_MODELS, () => true); // both, before changing either
-    checkCline(CLINE_PROVIDERS, clineEntry);
-    const ids = models.map((m) => m.id);
-    let def;
+    checkClineFiles(); // both, before changing either
+    const ids = models.map((m) => m.id), was = load(CLINE_MODELS).providers?.redline?.provider?.defaultModelId, def = ids.includes(was) ? was : ids[0];
+    // the settings entry makes the provider selectable; a working one made by hand is left alone
+    editJson(CLINE_PROVIDERS, (file) => {
+      const old = file.providers?.redline;
+      if (clineEntry(old) && old.settings.baseUrl === BASE_URL && ids.includes(old.settings.model)) return;
+      file.version = 1;
+      (file.providers ??= {}).redline = { settings: { ...(clineEntry(old) && old.settings), provider: 'redline', model: def, baseUrl: BASE_URL },
+        updatedAt: new Date().toISOString(), tokenSource: 'manual' };
+    });
     editJson(CLINE_MODELS, (file) => {
       file.version = 1;
       file.providers ??= {};
       const old = file.providers.redline ?? {};
-      def = ids.includes(old.provider?.defaultModelId) ? old.provider.defaultModelId : ids[0];
       file.providers.redline = { ...old,
         provider: { ...old.provider, name: 'Redline', baseUrl: BASE_URL, defaultModelId: def,
           capabilities: ['streaming', 'tools', 'reasoning', ...(models.some((m) => m.vision) ? ['vision'] : [])] },
         models: Object.fromEntries(models.map((m) => [m.id, { id: m.id, name: m.id, ...old.models?.[m.id], // keep a name or temperature set by hand
           contextWindow: m.context, maxTokens: m.output, supportsVision: m.vision, supportsReasoning: true }])),
         discoveredModelIds: [] };
-    });
-    // the provider also needs a settings entry to be selectable; a working one made by hand is left alone
-    editJson(CLINE_PROVIDERS, (file) => {
-      const old = file.providers?.redline;
-      if (clineEntry(old) && old.settings.baseUrl === BASE_URL && ids.includes(old.settings.model)) return;
-      file.version = 1;
-      (file.providers ??= {}).redline = { settings: { ...old?.settings, provider: 'redline', model: def, baseUrl: BASE_URL },
-        updatedAt: new Date().toISOString(), tokenSource: 'manual' };
     });
   },
   disconnect() {
@@ -208,7 +237,10 @@ const hermes = {
     if (!hermes.connected()) throw new Error('Hermes didn\'t keep the provider. Run: hermes config check');
     hermesSet = want;
   },
-  async disconnect() { if (hermes.connected()) await hermesCli('config', 'unset', 'providers.peregrine'); },
+  async disconnect() {
+    if (hermes.connected()) await hermesCli('config', 'unset', 'providers.peregrine');
+    settle(hermesConfig); // Hermes saves with CRLF line endings
+  },
 };
 
 // ---------- Pi ----------
@@ -218,10 +250,12 @@ const pi = {
   detect: () => genuine('pi', /pi-coding-agent/, join(home, '.pi', 'agent'), dirname(PI)),
   connected: () => peek(PI).providers?.redline?.baseUrl === BASE_URL,
   connect: (models) => editJson(PI, (cfg) => {
-    object(cfg, 'providers', PI).redline = { name: 'Redline', baseUrl: BASE_URL, api: 'openai-completions',
-      apiKey: 'redline', // never checked, but Pi hides models without one
-      compat: { supportsDeveloperRole: false, supportsReasoningEffort: true, maxTokensField: 'max_tokens' },
-      models: models.map((m) => ({ id: m.id, name: m.name, reasoning: true, input: m.vision ? ['text', 'image'] : ['text'], contextWindow: m.context, maxTokens: m.output })) };
+    const p = object(cfg, 'providers', PI), old = p.redline; // what was set by hand stays, as everywhere
+    p.redline = { name: 'Redline', apiKey: 'redline', // never checked, but Pi hides models without one
+      ...old, baseUrl: BASE_URL, api: 'openai-completions',
+      compat: { supportsDeveloperRole: false, supportsReasoningEffort: true, maxTokensField: 'max_tokens', ...old?.compat },
+      models: models.map((m) => ({ id: m.id, name: m.name, reasoning: true, ...byId(old?.models, m.id),
+        input: m.vision ? ['text', 'image'] : ['text'], contextWindow: m.context, maxTokens: m.output })) };
   }),
   disconnect: () => dropJson(PI, (cfg) => dropEntry(cfg, 'providers', 'redline')),
 };
@@ -263,11 +297,15 @@ const copilot = {
   connect(models) {
     if (env.COPILOT_PROVIDER_BASE_URL) throw new Error('COPILOT_PROVIDER_BASE_URL is set, and Copilot then ignores every other provider. Remove that variable to use Redline.');
     editJson(COPILOT, (cfg) => {
+      const old = list(cfg, 'providers').find((p) => p?.name === 'redline'), olds = list(cfg, 'models').filter((m) => m?.provider === 'redline');
       dropCopilot(cfg);
-      list(cfg, 'providers').push({ name: 'redline', type: 'openai', baseUrl: BASE_URL, wireApi: 'completions' });
-      list(cfg, 'models').push(...models.map((m) => ({ id: m.id, provider: 'redline', name: `${m.name} (Redline)`,
-        maxPromptTokens: m.context - m.output, maxContextWindowTokens: m.context, maxOutputTokens: m.output,
-        ...(m.vision && { capabilities: { supports: { vision: true } } }) })));
+      list(cfg, 'providers').push({ ...old, name: 'redline', type: 'openai', baseUrl: BASE_URL, wireApi: 'completions' });
+      list(cfg, 'models').push(...models.map((m) => {
+        const was = byId(olds, m.id), can = was?.capabilities;
+        return { name: `${m.name} (Redline)`, ...was, id: m.id, provider: 'redline',
+          maxPromptTokens: m.context - m.output, maxContextWindowTokens: m.context, maxOutputTokens: m.output,
+          ...((m.vision || can) && { capabilities: { ...can, supports: { ...can?.supports, vision: m.vision } } }) };
+      }));
     });
   },
   disconnect: () => dropJson(COPILOT, dropCopilot),
@@ -278,7 +316,8 @@ const copilot = {
 // with both files Crush warns at every start.
 const CRUSH = env.CRUSH_GLOBAL_CONFIG || join(XDG, 'crush');
 const CRUSHRC = join(CRUSH, 'crushrc'), CRUSH_JSON = join(CRUSH, 'crush.json');
-const BLOCK = /(\r?\n)?# >>> redline >>>[\s\S]*?# <<< redline <<<\r?\n?/;
+// up to its closing line; when that's gone, only the lines that are ours
+const BLOCK = /(\r?\n)?# >>> redline >>>(?:(?:(?!# >>> redline >>>)[\s\S])*?# <<< redline <<<|.*(?:\r?\n(?:provider add redline |model add redline\/).*)*)\r?\n?/;
 const crushBlock = (models) => [`# >>> redline >>> (Redline keeps this block current; edits inside it are lost)`,
   `provider add redline --name "Redline" --type completions --base-url "${BASE_URL}" --api-key "redline"`,
   ...models.map((m) => `model add redline/${m.id} --name "${m.name}" --context-window ${m.context} --default-max-tokens ${m.output} --supports-images ${m.vision}`),
@@ -291,10 +330,13 @@ const crush = {
     return peek(CRUSH_JSON).providers?.redline?.base_url === BASE_URL;
   },
   async connect(models) {
-    const block = crushBlock(models);
-    const entry = { name: 'Redline', type: 'completions', base_url: BASE_URL, api_key: 'redline',
-      models: models.map((m) => ({ id: m.id, name: m.name, context_window: m.context, default_max_tokens: m.output, capabilities: { vision: m.vision } })) };
-    if (read(CRUSHRC)?.includes(block) || isDeepStrictEqual(peek(CRUSH_JSON).providers?.redline, entry)) return;
+    const block = crushBlock(models), old = peek(CRUSH_JSON).providers?.redline;
+    const entry = { name: 'Redline', api_key: 'redline', ...old, type: 'completions', base_url: BASE_URL, models: models.map((m) => {
+      const was = byId(old?.models, m.id);
+      return { name: m.name, ...was, id: m.id, context_window: m.context, default_max_tokens: m.output, capabilities: { ...was?.capabilities, vision: m.vision } };
+    }) };
+    if (read(CRUSHRC)?.includes(block) || isDeepStrictEqual(old, entry)) return;
+    if (/^\s*provider\s+add\s+redline(\s|$)/m.test(read(CRUSHRC)?.replace(BLOCK, '\n') ?? '')) throw new Error(`${CRUSHRC} already adds a provider named redline, so Redline changed nothing. Remove it to let Redline keep one current.`);
     // one flag an older Crush doesn't know stops its whole config from loading
     const version = program('crush') && (await promisify(exec)(`"${program('crush')}" --version`, { windowsHide: true, timeout: 20_000 })).stdout.match(/(\d+)\.\d+\.\d+/);
     if (!(version?.[1] >= 1)) throw new Error(`Redline needs Crush 1.0 or later${version ? `; this is ${version[0]}` : ''}.`);
@@ -302,7 +344,8 @@ const crush = {
     else edit(CRUSHRC, (text) => (!text ? block : BLOCK.test(text) ? text.replace(BLOCK, (_, nl = '') => nl + block) : text + '\n' + block));
   },
   disconnect() {
-    if (existsSync(CRUSHRC)) edit(CRUSHRC, (text) => text.replace(BLOCK, '') || null);
+    if (existsSync(CRUSHRC)) edit(CRUSHRC, (text) => // a newline stays between their lines around the block
+      text.replace(BLOCK, (m, nl, i) => (nl && text[i - 1] !== '\n' && text.length > i + m.length ? nl : '')) || null);
     dropJson(CRUSH_JSON, (cfg) => dropEntry(cfg, 'providers', 'redline'));
   },
 };
@@ -337,7 +380,7 @@ const codex = {
   connected: codexProfile.connected,
   connect(models) {
     if (/^\s*(profile\s*=\s*["']redline["']|\[profiles\.["']?redline["']?[.\]])/m.test(read(join(CODEX, 'config.toml')) ?? '')) {
-      throw new Error(`${join(CODEX, 'config.toml')} already has a profile named redline in the old form, and Codex refuses both. Remove it, then connect again.`);
+      throw new Error(`${join(CODEX, 'config.toml')} already has a profile named redline in the old form, and Codex refuses both. Remove it so Redline can try again.`);
     }
     codexModels.connect(models);
     codexProfile.connect(models);
@@ -352,7 +395,8 @@ const CLAUDE = join(HOME, 'bin', 'redline-claude.cmd');
 const claude = {
   id: 'claude', name: 'Claude Code', quiet: true, // nothing of Claude Code's changes, so connecting it is no news
   what: 'Makes a command that starts Claude Code on a Redline model. Your own claude command, settings and account stay as they are. In /model press s, not Enter: Enter saves the local model as your default.',
-  command: () => (/\s/.test(CLAUDE) ? `& "${CLAUDE}"` : CLAUDE),
+  // quoted in a way both cmd and PowerShell run; without "call", cmd takes the wrong quotes off
+  command: () => (/[^\w:\\.-]/.test(CLAUDE) ? `cmd /c call "${CLAUDE}"` : CLAUDE),
   detect: () => !!program('claude'),
   ...ownFile(CLAUDE, (models) => ['@echo off', 'rem Redline writes this file. To start with another model: set REDLINE_MODEL=<model id>', 'setlocal',
     `if not defined REDLINE_MODEL set "REDLINE_MODEL=${models[0].id}"`,

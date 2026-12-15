@@ -71,7 +71,7 @@ Model ids are the file name without the quant's shard suffix, lowercased: `Inkli
 
 Redline finds the coding agents installed on the PC and adds itself to each one's list of providers. It looks at start, after a download, a deletion or a settings change, and every five minutes, so an agent you install later gets picked up too. It does nothing until you have a model.
 
-What it adds is one provider named Redline with your models, their context and output limits, and whether they read images. Your default model, keys and other providers stay as they are. The connect screen says what was connected, with an undo. An agent you disconnect there stays disconnected until you connect it again (deleting the entry by hand doesn't count: Redline puts it back), and turning off "connect agents automatically" stops it from connecting new ones. What's connected is still kept current.
+What it adds is one provider named Redline with your models, their context and output limits, and whether they read images. Your default model, keys and other providers stay as they are. The connect screen says what was connected, with an undo. An agent you disconnect there stays disconnected until you connect it again. Deleting the entry by hand doesn't count: Redline puts it back. With "connect agents automatically" off it connects nothing new and leaves an entry you deleted alone, but still keeps what's connected current.
 
 | Agent | Where Redline's entry goes | Use it |
 |---|---|---|
@@ -87,7 +87,7 @@ What it adds is one provider named Redline with your models, their context and o
 | Codex CLI | its own files, `redline.config.toml` and `redline-models.json` in `~/.codex` | `codex --profile redline` |
 | Claude Code | nothing in its settings; a command in `~/.redline/bin` | copy the command from the connect screen |
 
-How it edits files that aren't its own: it reads the file again right before writing, writes only when something changes, swaps the new file in whole, and leaves one `.bak-redline` copy from before its first edit. The copy can hold your API keys, like the original. A file with comments or one that doesn't parse stays untouched, and the connect screen says which file and why. Disconnecting removes only Redline's entry; if nothing else changed since, the file is byte for byte what it was. `curl.exe -X DELETE http://127.0.0.1:47800/api/connect` disconnects everything. Do that before deleting Redline for good, because uninstalling the app doesn't touch the agents' configs.
+How it edits files that aren't its own: it reads the file again right before writing, writes only when something changes, swaps the new file in whole, and leaves one `.bak-redline` copy from before its first edit. The copy can hold your API keys, like the original. A file with comments, one that doesn't parse or one that's read-only stays untouched; the connect screen says which file and why, and Redline tries again every five minutes. Disconnecting removes only Redline's entry; if nothing else changed since, the file is byte for byte what it was and the copy goes too. `curl.exe -X DELETE http://127.0.0.1:47800/api/connect` disconnects everything. Do that before deleting Redline for good, because uninstalling the app doesn't touch the agents' configs.
 
 Some details per agent:
 
@@ -95,7 +95,7 @@ Some details per agent:
 
 Redline's guides, in [service/guides](service/guides), are a separate switch on the OpenCode row, off unless you already had them. They are short coding rules that every session gets (read before writing, check APIs instead of guessing, run the project's checks, review the diff), and a `frontend-design` skill the model loads for UI work. Left alone, open models design the average landing page: centered hero, three icon cards, purple gradient. The skill makes the model pick a direction from the subject before writing code, lists the patterns that mark AI-made design, and has it screenshot its page with headless Edge at desktop and phone widths, look at the screenshots and fix what's wrong. Asked for a landing page for a Kolkata bicycle repair shop, Qwen4 without the guides made a generic pill-button page whose sections stayed blank until scrolled into view; with them it built a shop rate card and live opening hours, with Bengali signage, and caught its own phone layout problem from a screenshot. The guides apply to every model in OpenCode, not just Redline's.
 
-**Cline.** Its own "add provider" form saves model ids only. Without a context window Cline shows no context meter, and its automatic compaction never knows when to run. A Redline provider added by hand gets upgraded in place, keeping a name or temperature set on a model.
+**Cline.** Its own "add provider" form saves model ids only. Without a context window Cline shows no context meter, and its automatic compaction never knows when to run. A Redline provider added by hand gets upgraded in place, keeping a name or temperature set on a model. Cline treats its settings file as empty when a single value in it is wrong, so Redline runs the same checks first and names the part Cline can't read.
 
 **Hermes Agent** (the native Windows install). Only models with 64K+ of context, Hermes's minimum.
 

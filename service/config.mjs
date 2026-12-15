@@ -30,12 +30,14 @@ export function modelSettings(id) {
   return s;
 }
 export function saveModelSettings(id, patch) {
+  if (patch.context !== undefined && !(Number.isInteger(patch.context) && patch.context > 0)) throw new Error('context must be a whole number of tokens.');
   settings.models[id] = { ...settings.models[id], ...patch };
   save();
   return modelSettings(id);
 }
 
-/** auto: connect agents by themselves; harnesses: id -> true (connected) or false (the user disconnected it);
+/** auto: connect agents by themselves; harnesses: id -> true (connected) or false (the user disconnected it), or 'joining'
+ *  and 'leaving' while that's still to be done, because there's no model or the file can't be changed right now;
  *  fresh: connected automatically and not seen yet; created: config files that didn't exist before Redline wrote them. */
 export const links = { auto: true, harnesses: {}, fresh: [], created: [], ...settings.connect };
 export function saveLinks(patch) {

@@ -1,12 +1,13 @@
 // node service/connect.test.mjs: connecting harnesses, in a throwaway home folder with stand-ins for their programs
 import assert from 'node:assert';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
 // Everything below this folder, set before any module works out its paths. A harness variable left over from the shell
 // would point at real configs.
-const home = mkdtempSync(join(tmpdir(), 'redline-connect-'));
+const home = mkdtempSync(join(tmpdir(), 'redline connect é-'));
 for (const k of Object.keys(process.env)) if (/^(OPENCODE|CLINE|HERMES|PI_|GOOSE|COPILOT|CRUSH|VIBE|CODEX|CLAUDE|XDG)/i.test(k)) delete process.env[k];
 const bin = join(home, 'bin');
 Object.assign(process.env, { USERPROFILE: home, HOME: home, APPDATA: join(home, 'Roaming'), LOCALAPPDATA: join(home, 'Local'), ProgramData: join(home, 'ProgramData'),
@@ -30,14 +31,16 @@ const theirs = {
   [COPILOT]: put(COPILOT, '{ "providers": [{ "name": "other" }] }\n'),
 };
 for (const n of ['opencode', 'cline', 'copilot', 'codex', 'claude']) program(n);
+program('claude', '@echo %REDLINE_MODEL% %*');
 program('crush', '@echo crush version v1.0.0');
 program('pi', '@node "%~dp0\\node_modules\\@earendil-works\\pi-coding-agent\\dist\\cli.js" %*');
 program('goose', '@rem the database migration tool');
 
 const c = await import('./connect.mjs');
 const { saveModelSettings, links } = await import('./config.mjs');
-const { edit } = await import('./edit.mjs');
+const { edit, settle } = await import('./edit.mjs');
 const state = async () => Object.fromEntries((await c.status()).harnesses.map((h) => [h.id, h]));
+const later = () => { const now = Date.now; Date.now = () => now() + 120_000; return c.sync(); }; // detection is cached
 const mine = (p) => get(p) !== theirs[p];
 
 // Nothing to offer yet
@@ -140,7 +143,7 @@ c.change({ auto: false });
 const vibe = '.vibe/config.d/redline.toml';
 program('vibe', '@rem mistral-vibe');
 links.harnesses.copilot = undefined; links.harnesses.vibe = undefined;
-await new Promise((ok) => { const now = Date.now; Date.now = () => now() + 120_000; c.sync().then(() => { Date.now = now; ok(); }); }); // detection is cached
+await later();
 assert.ok((await state()).vibe.installed && !existsSync(at(vibe)) && (await state()).copilot.connected);
 c.change({ auto: true });
 await c.sync();
@@ -156,4 +159,144 @@ await c.sync();
 assert.ok(Object.values(await state()).every((h) => !h.connected && h.off));
 for (const f of [CP, CRUSH, COPILOT]) assert.ok(!mine(f), f);
 assert.ok(!existsSync(at(vibe)) && !existsSync(at('redline/bin/redline-claude.cmd')) && existsSync(at('Roaming/Block/goose/config/custom_providers/custom_redline.json')));
+
+// From here on, one case at a time: files as given, nothing remembered
+async function fresh(seed, settings = {}) {
+  for (const d of ['.config', '.pi', '.cline', '.copilot', 'redline/models']) rmSync(at(d), { recursive: true, force: true });
+  for (const [f, text] of Object.entries(seed)) put(f, text);
+  Object.assign(links, { auto: true, harnesses: {}, fresh: [], created: [], ...settings });
+  model('a');
+  await c.sync();
+}
+const ls = (p) => readdirSync(at(p)).sort();
+
+// A default on one of our models survives a sync in every form OpenCode has, and goes with the provider
+for (const def of ['peregrine/a', 'peregrine/a#high', { providerID: 'peregrine', model: 'a', variant: 'high' }]) {
+  await fresh({ [OC]: JSON.stringify({ model: def, small_model: 'other/m' }) });
+  assert.deepEqual(data(OC).model, def);
+  await c.disconnect('opencode');
+  assert.deepEqual(data(OC), { small_model: 'other/m' });
+}
+await fresh({ [OC]: '{ "model": "peregrine/gone#high" }' });
+assert.ok(!data(OC).model);
+
+// Guides of the user's own project aren't Redline's
+await fresh({ [OC]: '{ "instructions": ["C:/work/service/guides/rest.md", "docs/service/guides/coding.md"] }' });
+assert.ok(data(OC).instructions.length === 2 && !data(OC).skills && !(await state()).opencode.guides);
+
+// {} comes back as {}; a config someone put in place of Redline's gets its backup, and stays on disconnect
+await fresh({ [OC]: '{}' });
+await c.disconnect('opencode');
+assert.ok(get(OC) === '{}' && ls('.config/opencode').length === 1);
+await fresh({});
+assert.equal(ls('.config/opencode').length, 1);
+const own = put(OC, '{"$schema":"https://opencode.ai/config.json"}');
+await c.sync();
+assert.equal(get(OC + '.bak-redline'), own);
+await c.disconnect('opencode');
+assert.equal(get(OC), own);
+
+// Crush: the lines around the block stay apart, and a lost closing line costs none of theirs
+await fresh({ [CRUSH]: 'provider add other' });
+put(CRUSH, get(CRUSH) + 'model add other/x\n');
+await c.disconnect('crush');
+assert.equal(get(CRUSH), 'provider add other\nmodel add other/x\n');
+await fresh({ [CRUSH]: 'provider add other\n' });
+put(CRUSH, get(CRUSH).replace('# <<< redline <<<\n', '') + 'provider add third\n');
+await c.sync();
+saveModelSettings('a', { context: 32768 });
+await c.sync();
+assert.ok(get(CRUSH).match(/>>> redline >>>/g).length === 1 && /32768/.test(get(CRUSH)));
+await c.disconnect('crush');
+assert.equal(get(CRUSH), 'provider add other\nprovider add third\n');
+const handmade = 'provider add redline --base-url "http://x/v1"\n';
+await fresh({ [CRUSH]: handmade });
+assert.ok(get(CRUSH) === handmade && /already adds/.test((await state()).crush.error));
+
+// What was set by hand under our id stays
+await fresh({ [PI]: JSON.stringify({ providers: { redline: { name: 'Mine', headers: { x: '1' }, models: [{ id: 'a', name: 'mine', samplingParams: { temperature: 0.2 } }] } } }),
+  [COPILOT]: JSON.stringify({ providers: [{ name: 'redline', headers: { x: '1' } }], models: [{ id: 'a', provider: 'redline', name: 'mine' }] }) });
+const byHand = data(PI).providers.redline;
+assert.ok(byHand.name === 'Mine' && byHand.headers.x === '1' && byHand.models[0].name === 'mine' && byHand.models[0].samplingParams.temperature === 0.2 && byHand.models[0].contextWindow === 32768);
+assert.ok(data(COPILOT).providers[0].headers.x === '1' && data(COPILOT).models[0].name === 'mine' && data(COPILOT).models[0].maxContextWindowTokens === 32768);
+
+// A disconnect that can't be done yet keeps its reason, and is done as soon as it can
+await fresh({ [OC]: '{}' });
+const noted = get(OC);
+put(OC, '// my note\n' + noted);
+await assert.rejects(c.disconnect('opencode'), /comments/);
+await c.sync();
+s = (await state()).opencode;
+assert.ok(s.connected && s.off && /comments/.test(s.error));
+put(OC, noted);
+await c.sync();
+s = (await state()).opencode;
+assert.ok(!s.connected && s.off && !s.error);
+put(OC, noted); // an entry the user adds by hand afterwards is theirs
+await c.sync();
+assert.equal(get(OC), noted);
+
+// Cline: what makes it see an empty file is never "connected"
+const entry = (settings, at = '2026-12-01T10:00:00.000Z') => JSON.stringify({ version: 1, providers: { x: { settings: { provider: 'x', ...settings }, updatedAt: at } } });
+for (const text of ['\uFEFF' + entry({}), entry({ apiKey: 5 }), entry({ reasoning: { effort: 'extreme' } }), entry({}, '2026-02-30T10:00:00Z'), entry({ auth: { expiresAt: 0 } })]) {
+  await fresh({ [CP]: text });
+  s = (await state()).cline;
+  assert.ok(!s.connected && /Cline can't read/.test(s.error) && get(CP) === text && !existsSync(at(CM)), text);
+}
+await fresh({ [CP]: entry({ baseUrl: 'http://x/v1', unknown: 5 }) });
+assert.ok((await state()).cline.connected);
+put(CP, '\uFEFF' + get(CP));
+assert.equal((await state()).cline.connected, false);
+
+// A read-only file: no half-done edit, no stray copy, a readable reason
+put(CP, entry({})); chmodSync(at(CP), 0o444); rmSync(at(CM)); rmSync(at(CP + '.bak-redline'));
+await c.sync();
+s = (await state()).cline;
+assert.ok(!s.connected && /read-only/.test(s.error) && ls('.cline/data/settings').join() === 'providers.json', s.error);
+chmodSync(at(CP), 0o666);
+
+// With the switch off, an entry deleted by hand stays deleted; one waiting for a model still comes back
+await fresh({});
+links.auto = false;
+put(OC, '{"model":"other/m"}');
+rmSync(at('redline/models/a'), { recursive: true });
+rmSync(at('.cline'), { recursive: true });
+await c.sync();
+model('a');
+await c.sync();
+s = await state();
+assert.ok(!s.opencode.connected && !existsSync(at('.cline')) && s.pi.connected);
+
+// Requests that make no sense
+await assert.rejects(c.guides(true), /Connect OpenCode first/);
+await assert.rejects(c.guides(undefined), /true or false/);
+await assert.rejects(c.connect('goose'), /isn't installed/);
+assert.throws(() => saveModelSettings('a', { context: 'abc' }), /whole number/);
+put('bin/hermes.exe', ''); mkdirSync(at('Local/hermes'), { recursive: true });
+links.auto = true;
+await later();
+assert.match((await state()).hermes.error, /64K of context/);
+
+// Line endings someone else's program changed, and a symlinked config (Windows may not allow one)
+const lf = put('h.yaml.bak-redline', 'a: 1\nb: 2\n');
+put('h.yaml', 'a: 1\r\nb: 2\r\n');
+settle(at('h.yaml'));
+assert.ok(get('h.yaml') === lf && !existsSync(at('h.yaml.bak-redline')));
+await fresh({ 'dot/pi.json': theirs[PI] });
+await c.disconnect('pi');
+try { symlinkSync(at('dot/pi.json'), at(PI)); } catch (e) { assert.equal(e.code, 'EPERM'); }
+if (existsSync(at(PI))) {
+  await c.connect('pi');
+  assert.ok(get('dot/pi.json') !== theirs[PI]);
+  await c.disconnect('pi');
+  assert.ok(get('dot/pi.json') === theirs[PI] && ls('dot').length === 1);
+}
+
+// The Claude Code command works as copied in cmd and in PowerShell, from a home folder with a space in it
+const { command } = (await state()).claude;
+for (const [shell, args] of [[process.env.ComSpec, ['/d', '/s', '/c', `"${command} -p "hi there""`]],
+  [`${process.env.SystemRoot}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`, ['-NoProfile', '-Command', `${command} -p 'hi there'`]]]) {
+  const r = spawnSync(shell, args, { encoding: 'utf8', windowsVerbatimArguments: shell === process.env.ComSpec });
+  assert.match(r.stdout, /^a --model "a" -p "hi there"/, shell + r.stderr);
+}
 console.log('all checks pass');
