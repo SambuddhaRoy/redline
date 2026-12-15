@@ -1,279 +1,121 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
-<meta charset="UTF-8">
+<meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Redline: local LLMs at full speed</title>
-<meta name="claude:search" content="Redline is a product landing page for a local AI app that runs large language models on the user's own NVIDIA RTX graphics card. It presents an interactive GPU memory map for Inkling 2 Mini, real measured benchmark numbers, and the setup steps for getting it running.">
-<meta name="description" content="Redline runs open models on your NVIDIA RTX card at full speed, including models larger than its memory. One installer, no terminal.">
+<title>Redline: run coding agents on your own graphics card</title>
+<meta name="description" content="A Windows app that runs open models on your NVIDIA RTX card, tuned to be fast, and connects them to the coding agents you already use.">
+<meta name="theme-color" content="#0b0b0b">
+<meta property="og:title" content="Redline. Fast.... really Fast">
+<meta property="og:description" content="Run coding agents on your own graphics card, faster. A Windows app for NVIDIA RTX cards.">
+<meta property="og:type" content="website">
+<meta property="og:image" content="og.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/inter.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="styles.css">
-<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Inter:wght@200;400;600;800&display=swap" rel="stylesheet">
+<script>document.documentElement.classList.add('js')</script>
 </head>
 <body>
+<canvas id="wave" aria-hidden="true"></canvas>
+<svg id="filters" aria-hidden="true" width="0" height="0">
+  <filter id="smear" x="-5%" y="-60%" width="110%" height="220%"><feGaussianBlur stdDeviation="0 0"/></filter>
+</svg>
 
-<header class="nav">
-  <div class="nav-inner">
-    <a class="wordmark" href="#top">Redline</a>
-    <nav class="nav-links" aria-label="Sections">
-      <a href="#engine">Engine</a>
-      <a href="#bigger">Bigger than VRAM</a>
-      <a href="#bench">Benchmarks</a>
-      <a href="#connect">Connect</a>
-      <a href="#install">Install</a>
-    </nav>
-    <a class="btn btn-primary nav-cta" href="https://github.com/SambuddhaRoy/redline/releases">Get Redline</a>
-  </div>
+<header>
+  <a href="#top" class="mark">Redline</a>
+  <nav aria-label="Sections">
+    <a href="#speed">Speed</a>
+    <a href="#models">Models</a>
+    <a href="#agents">Agents</a>
+    <a href="#phone">Phone</a>
+    <a href="https://github.com/SambuddhaRoy/redline/releases/latest" class="go">Download</a>
+  </nav>
 </header>
 
-<main id="top">
-
-  <!-- Hero -->
-  <section class="hero">
-    <h1>Your graphics card is bigger than it looks.</h1>
-    <p class="subline">Redline runs open models on your RTX card at full speed, including models larger than its memory. One installer, no terminal.</p>
-    <div class="hero-buttons">
-      <a class="btn btn-primary" href="https://github.com/SambuddhaRoy/redline/releases">Get Redline for Windows</a>
-      <a class="btn btn-outline" href="#engine">How it works</a>
+<main>
+  <section id="top" class="hero" data-wave=".76,.86,.33,.8,1">
+    <h1 class="smear"><span data-in>Redline</span></h1>
+    <p class="tag"><span class="sr">Fast.... really Fast</span><span aria-hidden="true" data-in data-wait="180" data-far="520">Fast....<span class="held"> <i>really</i><b>really</b></span> Fast</span></p>
+    <div class="start">
+      <p data-in data-wait="380">Run coding agents on your own graphics card, faster.</p>
+      <p data-in data-wait="460"><a href="https://github.com/SambuddhaRoy/redline/releases/latest" class="bar">Download for Windows</a></p>
+      <p data-in data-wait="520" class="quiet">Windows 11 and an NVIDIA RTX card</p>
     </div>
   </section>
 
-  <!-- Memory map -->
-  <section class="map-panel" aria-label="Interactive GPU memory map for Inkling 2 Mini">
-    <div class="map-head">
-      <div>
-        <p class="kicker">Live memory map</p>
-        <h2>Inkling 2 Mini (UD-Q4_K_XL, 16.4 GB)</h2>
+  <section id="speed" data-wave=".5,.3,.95,.6,.34">
+    <h2 class="smear" data-words>Race it against stock llama.cpp.</h2>
+    <p data-in class="lead">Both sides write the same code at the speed we measured on the same PC, with the same model file. What differs is how Redline sets the engine up.</p>
+    <div class="pick" id="race-pick" role="group" aria-label="Model to race"></div>
+    <div class="lanes" id="lanes">
+      <div class="lane" data-in>
+        <p class="who">Stock llama.cpp</p>
+        <pre id="code-stock" aria-hidden="true"></pre>
+        <p class="rate"><span id="write-stock" class="big"></span> tokens a second <span id="end-stock" class="end"></span></p>
       </div>
-      <p class="map-note">24 layers. Layers 7 to 18 run three times per token.</p>
-    </div>
-
-    <div class="map-controls">
-      <div class="slider-block">
-        <label for="freeGpu">Free GPU memory</label>
-        <output id="freeVal" for="freeGpu">12.0 GB</output>
-        <input type="range" id="freeGpu" min="8" max="24" step="0.5" value="12" aria-describedby="mapNote">
-      </div>
-      <div class="segmented" role="group" aria-label="Placement strategy">
-        <button type="button" id="stratSingle" class="seg-btn" aria-pressed="true">Single-pass layers first</button>
-        <button type="button" id="stratFirst" class="seg-btn" aria-pressed="false">First N layers</button>
+      <div class="lane red" data-in data-wait="90">
+        <p class="who">Redline</p>
+        <pre id="code-redline" aria-hidden="true"></pre>
+        <p class="rate"><span id="write-redline" class="big"></span> tokens a second <span id="end-redline" class="end"></span></p>
       </div>
     </div>
-
-    <div class="map-loop" aria-hidden="true">
-      <div class="loop-cell" style="grid-column: 7 / 19">
-        <span class="loop-label">looped x3 per token</span>
-        <span class="loop-line"></span>
-      </div>
-    </div>
-    <div class="map-diagram" id="mapDiagram" aria-hidden="true"></div>
-
-    <div class="map-readouts">
-      <span>On GPU: <strong id="onGpu">8.7 GB</strong></span>
-      <span>In RAM: <strong id="inRam">7.2 GB</strong></span>
-      <span>Layers moved: <strong id="layersMoved">10</strong></span>
-    </div>
-    <p class="map-fit" id="mapFit" hidden>Doesn&rsquo;t fit at 64K context</p>
-
-    <div class="map-foot">
-      <p class="reads-line" id="readsLine">Expert reads from RAM per token: 0.45 GB vs 1.00 GB</p>
-      <p class="reads-legend">single-pass vs first N layers</p>
-      <p class="caption">Measured with 7.5 GB moved: first 14 layers 17 tok/s, single-pass layers 31.7 tok/s.</p>
-    </div>
-    <p class="map-note-small" id="mapNote">Non-expert weights always stay on the GPU. Expert reads come from RAM at 8 of 128 experts per token, times the passes each layer runs per token.</p>
+    <p class="under"><button id="again" class="link" type="button">Race again</button> <span id="reads" class="quiet"></span></p>
   </section>
 
-  <!-- Engine -->
-  <section class="section" id="engine">
-    <h2>Two engines</h2>
-    <p class="lead">Redline picks the engine per model.</p>
-    <div class="diagram" aria-label="Redline app to gateway, then to TensorRT-LLM and llama.cpp, then to GPU and RAM">
-      <div class="d-col">
-        <div class="d-box accent">Redline app</div>
-      </div>
-      <div class="d-arrow" aria-hidden="true">→</div>
-      <div class="d-col">
-        <div class="d-box">Gateway<span class="d-sub mono">127.0.0.1:47800/v1</span></div>
-      </div>
-      <div class="d-arrow" aria-hidden="true">→</div>
-      <div class="d-col d-stack">
-        <div class="d-box">TensorRT-LLM 1.3</div>
-        <div class="d-box">llama.cpp</div>
-      </div>
-      <div class="d-arrow" aria-hidden="true">→</div>
-      <div class="d-col d-stack">
-        <div class="d-box">GPU</div>
-        <div class="d-box">System RAM</div>
-      </div>
-    </div>
-    <p class="body">TensorRT-LLM 1.3 runs NVFP4 and FP8 checkpoints with NVIDIA&rsquo;s own kernels. llama.cpp runs GGUF files, which covers brand-new architectures and models bigger than the card. Both sit behind one OpenAI-compatible endpoint at <a class="mono" href="http://127.0.0.1:47800/v1">http://127.0.0.1:47800/v1</a>, inside a dedicated WSL2 Ubuntu distro the app creates and can remove cleanly.</p>
-  </section>
-
-  <!-- Bigger than VRAM -->
-  <section class="section" id="bigger">
-    <h2>Bigger than VRAM</h2>
-    <div class="cards">
-      <article class="card">
-        <h3>Reads the file before downloading it</h3>
-        <p>Peregrine fetches only the few-megabyte header of a GGUF file from Hugging Face, so it knows the fit before you spend an hour downloading.</p>
-      </article>
-      <article class="card">
-        <h3>Moves the right experts</h3>
-        <p>Mixture-of-experts models only use a few experts per token, so their expert weights can sit in system RAM. Which ones move matters: on Inkling 2 Mini, moving the layers it runs once per token instead of the first layers nearly doubled generation speed (31.7 vs 17 tokens/s). At load time llama.cpp measures the real buffers and moves only what it has to.</p>
-      </article>
-      <article class="card">
-        <h3>Drafts ahead, when it pays</h3>
-        <p>Speculative decoding with a small drafter (DSpark for Inkling 2) or the model&rsquo;s own multi-token-prediction head (Qwen4). Redline turns it on only when the whole model sits on the GPU: with experts in RAM, checking drafted tokens pulls in more of them, and Inkling got slower (24 vs 31 tokens/s).</p>
-      </article>
+  <section id="bigger" data-wave=".9,.72,.3,.6,.42">
+    <h2 class="smear" data-words>A 26.8 GB model on a 16 GB card.</h2>
+    <div class="scale" id="scale" aria-hidden="true"></div>
+    <div class="two">
+      <p data-in class="lead">That's Qwen4 35B-A3B, drawn to scale. Redline fills the card, keeps the rest in system memory, and still writes 91.5 tokens a second.</p>
+      <p data-in data-wait="80" class="quiet">It works because the model uses only a few of its experts for each token. Redline puts the busy layers on the card and tunes the rest for your processor. Needs 32 GB of system memory.</p>
     </div>
   </section>
 
-  <!-- Benchmarks -->
-  <section class="section" id="bench">
-    <h2>Benchmarks</h2>
-    <div class="table-wrap">
-      <table>
-        <thead>
-          <tr>
-            <th scope="col">Model</th>
-            <th scope="col">Size on disk</th>
-            <th scope="col">Engine</th>
-            <th scope="col">Prompt (tokens/s)</th>
-            <th scope="col">Generation (tokens/s)</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr>
-            <th scope="row">Qwen3 8B, NVFP4</th>
-            <td>6.0 GB</td>
-            <td>TensorRT-LLM</td>
-            <td class="mono">14,000</td>
-            <td class="mono">95</td>
-          </tr>
-          <tr>
-            <th scope="row">Inkling 2 Mini, UD-Q4_K_XL</th>
-            <td>16.4 GB (bigger than the card)</td>
-            <td>llama.cpp</td>
-            <td class="mono">700</td>
-            <td class="mono">41</td>
-          </tr>
-          <tr>
-            <th scope="row">Qwen4 35B-A3B, UD-IQ3_XXS</th>
-            <td>26.8 GB (1.7x the card)</td>
-            <td>llama.cpp</td>
-            <td class="mono">1,300</td>
-            <td class="mono">62</td>
-          </tr>
-          <tr>
-            <th scope="row">Qwen4 35B-A3B, UD-IQ3_XXS + MTP drafting</th>
-            <td>26.8 GB</td>
-            <td>llama.cpp</td>
-            <td class="mono">950</td>
-            <td class="mono">74</td>
-          </tr>
-        </tbody>
-      </table>
-    </div>
-    <p class="note">Measured on one RTX 5070 Ti 16 GB with a Ryzen 7 9700X, 64K context, 13K to 17K-token prompts, three runs each.</p>
+  <section id="models" data-wave=".1,.9,.34,.7,.36">
+    <h2 class="smear" data-words>One pick for every size.</h2>
+    <p data-in class="lead" id="engine-says"></p>
+    <div class="pick" id="engine-pick" role="group" aria-label="Engine"></div>
+    <div class="picks" id="picks" role="table" aria-label="Recommended models"></div>
+    <p data-in class="quiet wide">Tokens a second on an RTX 5070 Ti 16 GB, with a 13,600-token prompt. Or search Hugging Face in the app and run any other GGUF model.</p>
+  </section>
 
-    <h3 class="chart-title">Generation (tokens/s)</h3>
-    <div class="bars">
-      <div class="bar-row">
-        <span class="bar-label">Qwen3 8B, NVFP4</span>
-        <div class="bar-track"><div class="bar-fill" style="width: 100%"><span class="mono">95</span></div></div>
+  <section id="agents" data-wave=".82,.6,.36,.62,.4">
+    <h2 class="smear" data-words>Your agents, already connected.</h2>
+    <p data-in class="lead">Redline finds the coding agents on your PC and adds its models to them. Open the one you use and pick a model.</p>
+    <ul class="names smear" id="names"></ul>
+    <p data-in class="quiet">Anything else that speaks the OpenAI API can use <code id="endpoint">http://127.0.0.1:47800/v1</code> <button id="copy" class="link" type="button">Copy</button></p>
+  </section>
+
+  <section id="phone" class="phone" data-wave=".2,.62,.36,.66,.6">
+    <div class="device" data-in>
+      <div class="screen">
+        <p class="bar-top">cart <span>OpenCode</span></p>
+        <p class="me">The cart test fails. Find out why and fix it.</p>
+        <p class="did">Read cart.mjs</p>
+        <p class="did">Edited cart.mjs <em>+2</em> <del>-1</del></p>
+        <p>The coupon was subtracted as an amount, not a percentage. I want to run the test.</p>
+        <div class="ask" id="ask"><code>node test.mjs</code><div><button type="button" data-say="yes">Allow</button><button type="button" data-say="no">Reject</button></div></div>
+        <p class="did" id="ran" role="status"></p>
       </div>
-      <div class="bar-row">
-        <span class="bar-label">Inkling 2 Mini</span>
-        <div class="bar-track"><div class="bar-fill" style="width: 43.2%"><span class="mono">41</span></div></div>
-      </div>
-      <div class="bar-row">
-        <span class="bar-label">Qwen4 35B-A3B</span>
-        <div class="bar-track"><div class="bar-fill" style="width: 65.3%"><span class="mono">62</span></div></div>
-      </div>
-      <div class="bar-row">
-        <span class="bar-label">Qwen4 35B-A3B + MTP</span>
-        <div class="bar-track"><div class="bar-fill" style="width: 77.9%"><span class="mono">74</span></div></div>
-      </div>
+    </div>
+    <div>
+      <h2 class="smear" data-words>Leave the desk.</h2>
+      <p data-in class="lead">The Android app runs the agents on your PC from anywhere. Start a job, read the changes, approve a command.</p>
+      <p data-in data-wait="80" class="quiet">Your phone talks to your PC directly, at home or over your own Tailscale network. There's no Redline server in between. Try the buttons: this is an example session.</p>
     </div>
   </section>
 
-  <!-- Connect -->
-  <section class="section" id="connect">
-    <h2>Works with the tools you already use.</h2>
-    <div class="tabs">
-      <div class="tablist" role="tablist" aria-label="Connect options">
-        <button type="button" class="tab" id="tab-opencode" role="tab" aria-selected="true" aria-controls="panel-opencode">OpenCode</button>
-        <button type="button" class="tab" id="tab-hermes" role="tab" aria-selected="false" aria-controls="panel-hermes" tabindex="-1">Hermes Agent</button>
-        <button type="button" class="tab" id="tab-openai" role="tab" aria-selected="false" aria-controls="panel-openai" tabindex="-1">Any OpenAI client</button>
-      </div>
-
-      <div class="tabpanel" id="panel-opencode" role="tabpanel" aria-labelledby="tab-opencode" tabindex="0">
-        <pre class="code" id="code-opencode"><code>"peregrine": {
-  "npm": "@ai-sdk/openai-compatible",
-  "options": { "baseURL": "http://127.0.0.1:47800/v1" },
-  "models": {
-    "inkling-2-mini-ud-q4-k-xl": { "tool_call": true, "reasoning": true }
-  }
-}</code></pre>
-        <button type="button" class="btn btn-outline btn-copy" data-target="code-opencode">Copy</button>
-      </div>
-
-      <div class="tabpanel" id="panel-hermes" role="tabpanel" aria-labelledby="tab-hermes" tabindex="0" hidden>
-        <p class="body">Redline registers itself as the provider <code class="mono">peregrine</code> with one click in the app.</p>
-        <pre class="code" id="code-hermes"><code>peregrine</code></pre>
-        <button type="button" class="btn btn-outline btn-copy" data-target="code-hermes">Copy</button>
-      </div>
-
-      <div class="tabpanel" id="panel-openai" role="tabpanel" aria-labelledby="tab-openai" tabindex="0" hidden>
-        <pre class="code" id="code-openai"><code>from openai import OpenAI
-client = OpenAI(
-    base_url="http://127.0.0.1:47800/v1",
-    api_key="local",
-)
-print(client.chat.completions.create(model="inkling-2-mini-ud-q4-k-xl", messages=[{"role": "user", "content": "Hi"}]))</code></pre>
-        <button type="button" class="btn btn-outline btn-copy" data-target="code-openai">Copy</button>
-      </div>
-    </div>
+  <section id="download" class="last" data-wave=".62,.95,.5,1,1">
+    <a class="huge smear" href="https://github.com/SambuddhaRoy/redline/releases/latest"><span data-in data-far="700">Download</span></a>
+    <p data-in data-wait="120">Windows 11, an NVIDIA RTX card and 16 GB of memory. Free for personal use. It updates itself.</p>
   </section>
-
-  <!-- Install -->
-  <section class="section" id="install">
-    <h2>Install</h2>
-    <ol class="steps">
-      <li class="step">
-        <span class="step-dot" aria-hidden="true"></span>
-        <div>
-          <h3>Run the installer</h3>
-        </div>
-      </li>
-      <li class="step">
-        <span class="step-dot" aria-hidden="true"></span>
-        <div>
-          <h3>Redline sets up its engine</h3>
-          <p>One time, about 10 GB.</p>
-        </div>
-      </li>
-      <li class="step">
-        <span class="step-dot" aria-hidden="true"></span>
-        <div>
-          <h3>Pick a model and chat</h3>
-        </div>
-      </li>
-    </ol>
-    <p class="note">Requirements: Windows 11, an NVIDIA RTX 30, 40 or 50 series card, 16 GB of RAM or more.</p>
-  </section>
-
 </main>
 
-<footer class="footer">
-  <div class="footer-inner">
-    <p class="footer-brand">Redline. All rights reserved.</p>
-    <nav class="footer-links" aria-label="GitHub">
-      <a href="https://github.com/SambuddhaRoy/redline">GitHub</a>
-      <a href="https://github.com/SambuddhaRoy/redline/releases">Releases</a>
-    </nav>
-  </div>
+<footer>
+  <a href="https://github.com/SambuddhaRoy/redline">GitHub</a>
+  <span>© 2026 Sam Roy. All rights reserved.</span>
 </footer>
-
-<script src="main.js"></script>
+<script type="module" src="main.js"></script>
 </body>
 </html>
