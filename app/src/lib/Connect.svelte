@@ -29,7 +29,9 @@
   async function run(name, ...calls) { // calls: [path, method, body]
     busy = name;
     error = '';
-    try { for (const [path, method, body] of calls) await api('/api/connect' + path, method, body); } catch (e) { error = e.message; }
+    const failed = []; // one that can't be changed doesn't keep the rest waiting
+    for (const [path, method, body] of calls) await api('/api/connect' + path, method, body).catch((e) => failed.push(e.message));
+    error = failed.join('\n');
     await refresh();
     busy = '';
   }
