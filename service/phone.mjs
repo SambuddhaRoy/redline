@@ -73,7 +73,6 @@ function projects() {
 
 // ---------- agents ----------
 const agents = new Map();
-let nextId = 1;
 
 function startAgent(harnessId, cwd) {
   const h = harnesses().find((x) => x.id === harnessId);
@@ -84,8 +83,8 @@ function startAgent(harnessId, cwd) {
   save();
   // .cmd/.bat shims (npx) need a shell on Windows; real executables don't
   const shell = process.platform === 'win32' && /\.(cmd|bat)$/i.test(h.path);
-  const proc = spawn(shell ? `"${h.path}"` : h.path, h.command.slice(1), { cwd, shell, windowsHide: true });
-  const a = { id: String(nextId++), harness: h.id, name: h.name, cwd, started: Date.now(), proc, log: [], subs: new Set(), stderr: [], exited: null };
+  const proc = spawn(shell ? [h.path, ...h.command.slice(1)].map((x) => `"${x}"`).join(' ') : h.path, shell ? [] : h.command.slice(1), { cwd, shell, windowsHide: true });
+  const a = { id: randomBytes(6).toString('hex'), harness: h.id, name: h.name, cwd, started: Date.now(), proc, log: [], subs: new Set(), stderr: [], exited: null };
   const push = (dir, msg) => {
     const e = { n: a.log.length, dir, msg };
     a.log.push(e);
@@ -118,10 +117,10 @@ const hidden = (e) => Number(e.name.startsWith('.')); // dot-folders go last: a 
 
 // ---------- http ----------
 const fails = new Map(); // ip -> [count, firstAt]
+const locked = (req) => { const [count, at] = fails.get(req.socket.remoteAddress) ?? [0, 0]; return count >= 10 && Date.now() - at < 60_000; };
 function authorized(req) {
   const ip = req.socket.remoteAddress;
   const [count, at] = fails.get(ip) ?? [0, 0];
-  if (count >= 10 && Date.now() - at < 60_000) return false; // ten wrong codes: locked out for a minute
   const got = Buffer.from((req.headers.authorization ?? '').replace(/^Bearer\s+/i, '').toUpperCase());
   const want = Buffer.from(cfg.code);
   if (got.length === want.length && timingSafeEqual(got, want)) { fails.delete(ip); return true; }
@@ -145,6 +144,7 @@ const server = createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x');
   const parts = url.pathname.split('/').filter(Boolean); // api, agents, :id, send|events
   if (parts[0] !== 'api') return json(res, 404, { error: 'not found' });
+  if (locked(req)) return json(res, 429, { error: 'Too many wrong codes. Wait a minute.' });
   if (!authorized(req)) return json(res, 401, { error: 'Wrong pairing code' });
   try {
     if (parts[1] === 'hello') {

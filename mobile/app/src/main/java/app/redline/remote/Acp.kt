@@ -1,6 +1,8 @@
 package app.redline.remote
 
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -26,9 +28,14 @@ class Tool(key: String) : Item(key) {
     var status by mutableStateOf("pending")
     var output by mutableStateOf("")
     var diffs by mutableStateOf(listOf<Diff>())
+    val label get() = named(title, kind, locations.firstOrNull()) { it }
 }
+/** The title, or [file] of the file's name when the agent only says "read", or the whole path. */
+private fun named(title: String, kind: String, path: String?, file: (String) -> String) =
+    if (path != null && kind != "execute" && (title == path || TOOL_NAME.matches(title))) file(leaf(path)) else title
+private val TOOL_NAME = Regex("[a-z_]*")
 class Diff(val path: String, val old: String, val new: String)
-class Permission(key: String, val rpcId: Any, val title: String, val options: List<Choice>) : Item(key) {
+class Permission(key: String, val rpcId: Any, val title: String, val diffs: List<Diff>, val options: List<Choice>) : Item(key) {
     var answer by mutableStateOf<String?>(null)
 }
 class Choice(val id: String, val name: String, val kind: String)
@@ -47,7 +54,21 @@ class ConfigOption(val id: String, val name: String, val category: String, val c
  * Everything, including what this phone sent, comes back through the bridge's log, so the transcript is rebuilt
  * the same way live and on reconnect. Only events past [replayEnd] may trigger sends: older ones already happened.
  */
-class AcpSession(private val bridge: Bridge, val agentId: String, val harness: String, val cwd: String, private val replayEnd: Int, private val scope: CoroutineScope) {
+class AcpSession(private val bridge: Bridge, summary: JSONObject, fresh: Boolean, private val scope: CoroutineScope) {
+    val agentId: String = summary.getString("id")
+    val harnessId: String = summary.getString("harness")
+    val harness: String = summary.getString("name")
+    val cwd: String = summary.getString("cwd")
+    private val replayEnd = if (fresh) 0 else summary.optInt("events")
+
+    // what's being written, and where you were reading: both outlive a look at the files
+    var draft by mutableStateOf("")
+    val attached = mutableStateListOf<Attachment>()
+    var uploading by mutableIntStateOf(0)
+    var sending by mutableStateOf(false)
+    val list = LazyListState()
+    var follow by mutableStateOf(true) // the list stays at the newest message
+
     val items = mutableStateListOf<Item>()
     var sessionId by mutableStateOf<String?>(null)
     var busy by mutableStateOf(false)
@@ -56,10 +77,16 @@ class AcpSession(private val bridge: Bridge, val agentId: String, val harness: S
     var usage by mutableStateOf<Pair<Long, Long>?>(null) // context used, window
     var title by mutableStateOf<String?>(null)
     var exited by mutableStateOf(false)
+    /** The service no longer knows this agent, and may have given its id to a new one. */
+    var gone = false
+        private set
     var error by mutableStateOf<String?>(null)
     var connected by mutableStateOf(false)
     var history by mutableStateOf(listOf<Past>()) // earlier sessions in this folder, when the harness can list them
     var loading by mutableStateOf(false)
+    val model get() = config.find { it.category == "model" }
+    /** The agent asked for permission and nobody answered yet. */
+    val waiting get() = items.any { it is Permission && it.answer == null }
     private var canList = false
     private var canLoad = false
 
@@ -76,13 +103,19 @@ class AcpSession(private val bridge: Bridge, val agentId: String, val harness: S
             if (replayEnd == 0) catchUp()
             while (isActive && !exited) {
                 try {
-                    bridge.events(agentId, lastN + 1).collect { e ->
-                        connected = true
+                    bridge.events(agentId, lastN + 1, onOpen = { connected = true }).collect { e ->
                         handle(e)
                         if (e.getInt("n") == replayEnd - 1) catchUp()
                     }
                 } catch (e: Exception) {
                     if (!isActive) break
+                    if ((e as? BridgeError)?.status == 404) { // the service restarted, and its agents went with it
+                        gone = true
+                        exited = true
+                        busy = false
+                        add(Notice("gone", "redline restarted on the pc, so ${harness.lowercase()} stopped. the chat is in its history."))
+                        break
+                    }
                     android.util.Log.w("redline", "events for $agentId dropped", e)
                     bridge.reach() // the PC may have moved: home wifi to Tailscale, a new DHCP lease
                 }
@@ -95,12 +128,10 @@ class AcpSession(private val bridge: Bridge, val agentId: String, val harness: S
     fun close() { job?.cancel() }
 
     // ---------- sending ----------
-    private fun request(method: String, params: JSONObject) {
-        val msg = JSONObject().put("jsonrpc", "2.0").put("id", nextId++).put("method", method).put("params", params)
-        post(msg)
-    }
-    private fun post(msg: JSONObject) = scope.launch {
-        try { bridge.send(agentId, msg) } catch (e: Exception) { error = e.message }
+    private fun request(method: String, params: JSONObject, failed: () -> Unit = {}) =
+        post(JSONObject().put("jsonrpc", "2.0").put("id", nextId++).put("method", method).put("params", params), failed)
+    private fun post(msg: JSONObject, failed: () -> Unit = {}) = scope.launch {
+        try { bridge.send(agentId, msg); error = null } catch (e: Exception) { error = e.message; failed() }
     }
 
     /** Opens the session once the replay shows none was opened (a phone can drop between the two steps). */
@@ -114,14 +145,26 @@ class AcpSession(private val bridge: Bridge, val agentId: String, val harness: S
         }
     }
 
-    fun prompt(text: String, files: List<Attachment> = emptyList()) {
+    /** Sends the draft and its attachments; they come back if the PC can't be reached. */
+    fun prompt() {
         val sid = sessionId ?: return
+        val text = draft.trim()
+        val files = attached.toList()
+        draft = ""
+        attached.clear()
+        sending = true
+        follow = true
         val blocks = JSONArray()
         if (text.isNotBlank()) blocks.put(JSONObject().put("type", "text").put("text", text))
-        // resource_link is the one file block every ACP agent must accept; the agent reads the file itself
-        for (f in files) blocks.put(JSONObject().put("type", "resource_link").put("name", f.name).put("uri", fileUri(f.path))
+        // resource_link is the one file block every ACP agent must accept; the agent reads the file itself.
+        // OpenCode shows its model only the name, so the name is the path from the project's folder
+        for (f in files) blocks.put(JSONObject().put("type", "resource_link").put("name", f.path.removePrefix(cwd).trimStart('\\', '/')).put("uri", fileUri(f.path))
             .put("mimeType", f.mime.ifEmpty { null }).put("size", f.size))
-        request("session/prompt", JSONObject().put("sessionId", sid).put("prompt", blocks))
+        request("session/prompt", JSONObject().put("sessionId", sid).put("prompt", blocks)) {
+            sending = false
+            if (draft.isEmpty()) draft = text
+            attached.addAll(0, files)
+        }
     }
 
     /** A fresh conversation in the same harness process and folder. */
@@ -192,9 +235,12 @@ class AcpSession(private val bridge: Bridge, val agentId: String, val harness: S
                     for (i in 0 until blocks.length()) userBlock(m, blocks.getJSONObject(i))
                     add(m)
                     busy = true
+                    sending = false
                 }
                 "session/new", "session/load" -> {
                     items.clear()
+                    usage = null
+                    title = history.find { it.id == msg.optJSONObject("params")?.optString("sessionId") }?.title
                     busy = false
                     loading = method == "session/load"
                 }
@@ -209,7 +255,7 @@ class AcpSession(private val bridge: Bridge, val agentId: String, val harness: S
     private fun userBlock(m: UserMsg, b: JSONObject) {
         when (b.optString("type")) {
             "text" -> m.text += b.optString("text")
-            "resource_link" -> m.files += Attachment(b.optString("name"), pathOf(b.optString("uri")), b.optString("mimeType"), b.optLong("size"))
+            "resource_link" -> m.files += Attachment(leaf(b.optString("name")), pathOf(b.optString("uri")), b.optString("mimeType"), b.optLong("size"))
             "resource" -> b.optJSONObject("resource")?.optString("uri")?.let { u -> m.files += Attachment(u.substringAfterLast('/'), pathOf(u)) }
             "image" -> m.files += Attachment("image", "")
         }
@@ -223,9 +269,11 @@ class AcpSession(private val bridge: Bridge, val agentId: String, val harness: S
                 "session/update" -> update(params.getJSONObject("update"))
                 "session/request_permission" -> {
                     val call = params.optJSONObject("toolCall") ?: JSONObject()
-                    val title = call.optString("title").ifEmpty { items.filterIsInstance<Tool>().find { it.key == call.optString("toolCallId") }?.title ?: "a tool" }
+                    val kind = call.optString("kind")
+                    val title = named(call.optString("title"), kind, call.optJSONArray("locations").objects().firstOrNull()?.optString("path")) { "$kind $it" }
+                        .ifEmpty { items.filterIsInstance<Tool>().find { it.key == call.optString("toolCallId") }?.title ?: "a tool" }
                     val opts = params.optJSONArray("options") ?: JSONArray()
-                    add(Permission("p${msg.opt("id")}", msg.opt("id")!!, title, (0 until opts.length()).map {
+                    add(Permission("p${msg.opt("id")}", msg.opt("id")!!, title, diffs(call.optJSONArray("content")), (0 until opts.length()).map {
                         val o = opts.getJSONObject(it); Choice(o.getString("optionId"), o.optString("name"), o.optString("kind"))
                     }))
                 }
@@ -257,7 +305,14 @@ class AcpSession(private val bridge: Bridge, val agentId: String, val harness: S
                 canList = caps.optJSONObject("sessionCapabilities")?.has("list") == true
                 if (live) catchUp()
             }
-            "session/new" -> { sessionId = result.optString("sessionId"); configFrom(result); if (live) listHistory() }
+            "session/new" -> {
+                val before = model
+                sessionId = result.optString("sessionId")
+                configFrom(result)
+                // a new chat carries on with the model you picked, not the agent's default
+                if (live && before != null) model?.takeIf { m -> m.current != before.current && m.options.any { it.id == before.current } }?.let { setConfig(it.id, before.current) }
+                if (live) listHistory()
+            }
             "session/load" -> {
                 sessionId = req?.optJSONObject("params")?.optString("sessionId")
                 loading = false
@@ -313,17 +368,8 @@ class AcpSession(private val bridge: Bridge, val agentId: String, val harness: S
                 u.optString("status").ifEmpty { null }?.let { t.status = it }
                 u.optJSONArray("locations")?.let { l -> t.locations = (0 until l.length()).mapNotNull { l.getJSONObject(it).optString("path").ifEmpty { null } }.distinct() }
                 u.optJSONArray("content")?.let { c ->
-                    val diffs = mutableListOf<Diff>()
-                    val out = StringBuilder()
-                    for (i in 0 until c.length()) {
-                        val b = c.getJSONObject(i)
-                        when (b.optString("type")) {
-                            "diff" -> diffs += Diff(b.optString("path"), if (b.isNull("oldText")) "" else b.optString("oldText"), b.optString("newText"))
-                            "content" -> out.append(b.optJSONObject("content")?.optString("text").orEmpty())
-                        }
-                    }
-                    t.diffs = diffs
-                    t.output = out.toString()
+                    t.diffs = diffs(c)
+                    t.output = c.objects().filter { it.optString("type") == "content" }.joinToString("") { it.optJSONObject("content")?.optString("text").orEmpty() }
                 }
             }
             "plan" -> {
@@ -342,6 +388,9 @@ class AcpSession(private val bridge: Bridge, val agentId: String, val harness: S
         }
     }
 
+    private fun diffs(content: JSONArray?) = content.objects().filter { it.optString("type") == "diff" }
+        .map { Diff(it.optString("path"), if (it.isNull("oldText")) "" else it.optString("oldText"), it.optString("newText")) }
+
     private fun add(item: Item) { items.add(item) }
 }
 
@@ -358,7 +407,7 @@ fun lineDiff(old: String, new: String): List<Pair<Char, String>> {
     while (i < a.size || j < b.size) {
         when {
             i < a.size && j < b.size && a[i] == b[j] -> { out += ' ' to a[i]; i++; j++ }
-            j < b.size && (i == a.size || dp[i][j + 1] >= dp[i + 1][j]) -> { out += '+' to b[j]; j++ }
+            j < b.size && (i == a.size || dp[i][j + 1] > dp[i + 1][j]) -> { out += '+' to b[j]; j++ }
             else -> { out += '-' to a[i]; i++ }
         }
     }
@@ -369,8 +418,8 @@ fun lineDiff(old: String, new: String): List<Pair<Char, String>> {
 }
 
 /** file:///C:/x/y.txt for C:\x\y.txt, file:///home/x for /home/x. */
-fun fileUri(path: String) = "file:///" + path.replace('\\', '/').trimStart('/')
+fun fileUri(path: String) = "file:///" + android.net.Uri.encode(path.replace('\\', '/').trimStart('/'), "/:")
 fun pathOf(uri: String): String {
-    val p = java.net.URLDecoder.decode(uri.removePrefix("file://"), "UTF-8")
+    val p = android.net.Uri.decode(uri.removePrefix("file://"))
     return if (Regex("^/[A-Za-z]:").containsMatchIn(p)) p.drop(1).replace('/', '\\') else p // Windows drive paths
 }

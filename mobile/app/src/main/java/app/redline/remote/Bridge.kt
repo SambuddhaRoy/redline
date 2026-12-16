@@ -24,13 +24,16 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 
 /**
- * HTTP client for remote/bridge.mjs on the PC. The PC is known by every address it has told us about (LAN IPs, its
+ * HTTP client for the phone bridge on the PC (service/phone.mjs). The PC is known by every address it has told us about (LAN IPs, its
  * Tailscale IP and name); requests go to the last one that answered, and when that stops answering (you left home,
  * DHCP moved it) all of them race and the first to answer takes over. [onLearn] persists newly learned addresses.
  */
 class Bridge(val host: String, addresses: List<String>, private val code: String, private val onLearn: (List<String>) -> Unit = {}) {
     var addresses = addresses.map(::normalize).distinct(); private set
     @Volatile var address = this.addresses.first(); private set
+    private var home = "" // the PC's home folder, for shorter paths
+    /** The current address is the PC's Tailscale one: its name, or 100.64.0.0/10. */
+    val tailscale get() = ".ts.net" in address || address.split('.').let { it[0] == "100" && it.getOrNull(1)?.toIntOrNull() in 64..127 }
     private val reaching = Mutex()
     @Volatile private var reachedAt = 0L
 
@@ -51,7 +54,7 @@ class Bridge(val host: String, addresses: List<String>, private val code: String
     private fun <T> HttpURLConnection.read(ok: (InputStream) -> T): T = try {
         if (responseCode !in 200..299) {
             val text = errorStream?.bufferedReader()?.readText().orEmpty()
-            throw BridgeError(runCatching { JSONObject(text).getString("error") }.getOrElse { "HTTP $responseCode" })
+            throw BridgeError(runCatching { JSONObject(text).getString("error") }.getOrElse { "the pc answered with error $responseCode" }, responseCode)
         }
         inputStream.use(ok)
     } finally {
@@ -65,7 +68,7 @@ class Bridge(val host: String, addresses: List<String>, private val code: String
             try {
                 open(path, method, 15000, type = type, body = body).read(ok)
             } catch (e: IOException) {
-                if (!reach()) throw BridgeError("Can't reach ${host.lowercase()}")
+                if (!reach()) throw BridgeError("can't reach ${host.lowercase().ifEmpty { address }}")
                 open(path, method, 15000, type = type, body = body).read(ok)
             }
         }
@@ -105,6 +108,7 @@ class Bridge(val host: String, addresses: List<String>, private val code: String
     }
 
     suspend fun hello() = JSONObject(json("/hello")).also { h ->
+        home = h.optString("home").replace('\\', '/')
         learn(h.optJSONArray("addresses").strings().map { "$it:${address.substringAfterLast(':')}" })
     }
     suspend fun redline() = JSONObject(json("/redline"))
@@ -112,6 +116,9 @@ class Bridge(val host: String, addresses: List<String>, private val code: String
     suspend fun start(harness: String, cwd: String) = JSONObject(json("/agents", "POST", JSONObject().put("harness", harness).put("cwd", cwd)))
     suspend fun send(agent: String, msg: JSONObject) { json("/agents/$agent/send", "POST", msg) }
     suspend fun stop(agent: String) { json("/agents/$agent", "DELETE") }
+
+    /** C:\Users\me\cart as ~\cart. */
+    fun short(path: String) = if (home.isNotEmpty() && path.replace('\\', '/').startsWith(home)) "~" + path.drop(home.length) else path
 
     /** A folder ({path, parent, entries}) or, for a file, null. */
     suspend fun list(path: String?): JSONObject? = call("/fs" + (path?.let { "?path=" + enc(it) } ?: "")) { s ->
@@ -135,11 +142,12 @@ class Bridge(val host: String, addresses: List<String>, private val code: String
     suspend fun upload(cwd: String, name: String, data: InputStream): String =
         JSONObject(call("/upload?dir=${enc(cwd)}&name=${enc(name)}", "POST", "application/octet-stream", { o -> data.use { it.copyTo(o) } }) { it.bufferedReader().readText() }).getString("path")
 
-    /** The agent's log from [since] on, then live: {n, dir: in|out|bridge, msg}. Ends when the connection drops. */
-    fun events(agent: String, since: Int): Flow<JSONObject> = flow {
+    /** The agent's log from [since] on, then live: {n, dir: in|out|bridge, msg}. Ends when the connection drops. [onOpen]: connected, with or without news. */
+    fun events(agent: String, since: Int, onOpen: () -> Unit): Flow<JSONObject> = flow {
         val c = open("/agents/$agent/events?since=$since", "GET", 60_000) // the bridge pings every 15 s
         try {
-            if (c.responseCode != 200) throw BridgeError("HTTP ${c.responseCode}")
+            if (c.responseCode != 200) throw BridgeError("the pc answered with error ${c.responseCode}", c.responseCode)
+            onOpen()
             c.inputStream.bufferedReader().use { r ->
                 while (true) {
                     val line = r.readLine() ?: break
@@ -187,6 +195,7 @@ class Bridge(val host: String, addresses: List<String>, private val code: String
 
 data class Found(val host: String, val addresses: List<String>)
 
-class BridgeError(message: String) : Exception(message)
+/** [status]: the HTTP status, or 0 when nothing answered. */
+class BridgeError(message: String, val status: Int = 0) : Exception(message)
 
 fun JSONArray?.strings(): List<String> = if (this == null) emptyList() else (0 until length()).map { getString(it) }

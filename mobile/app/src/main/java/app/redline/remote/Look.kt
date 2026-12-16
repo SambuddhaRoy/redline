@@ -12,21 +12,31 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -34,6 +44,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.ExperimentalTextApi
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
@@ -62,7 +76,7 @@ private fun pick(dark: Long, light: Long) = lerp(Color(light), Color(dark), Them
 val Paper get() = pick(0xFF000000, 0xFFFFFFFF)
 val Ink get() = pick(0xFFFFFFFF, 0xFF0A0A0A)
 val Ink2 get() = pick(0xFF8C8C8C, 0xFF6B6B6B)
-val Ink3 get() = pick(0xFF4A4A4A, 0xFFAAAAAA)
+val Ink3 get() = pick(0xFF5C5C5C, 0xFF9A9A9A)
 val Line get() = pick(0xFF1C1C1C, 0xFFE6E6E6)
 val Well get() = pick(0xFF0E0E0E, 0xFFF3F3F3) // code, diffs, cards
 val Lime get() = pick(0xFFC6FF3D, 0xFF4A7A00) // accent as ink: darkened on white so it stays readable
@@ -90,14 +104,37 @@ fun T(
 fun Display(text: String, size: TextUnit, color: Color = Ink, modifier: Modifier = Modifier) =
     T(text.lowercase(), size, 200, color, modifier, spacing = (-0.04).em, lineHeight = size * 0.95f)
 
-/** Press feedback without the platform ripple: a quick spring squash. */
-fun Modifier.tap(enabled: Boolean = true, onClick: () -> Unit): Modifier = composed {
+/** Press feedback without the platform ripple: a quick spring squash, and an outline under keyboard focus. [label]: what a symbol says aloud. */
+fun Modifier.tap(enabled: Boolean = true, label: String? = null, onClick: () -> Unit): Modifier = composed {
     val src = remember { MutableInteractionSource() }
     val pressed by src.collectIsPressedAsState()
+    val focused by src.collectIsFocusedAsState()
     val s by animateFloatAsState(if (pressed) 0.93f else 1f, spring(0.45f, 900f), label = "tap")
     graphicsLayer { scaleX = s; scaleY = s; alpha = if (enabled) 1f else 0.35f }
-        .clickable(src, indication = null, enabled = enabled, onClick = onClick)
+        .then(if (focused) Modifier.drawBehind {
+            val m = 5.dp.toPx() // outside the word, not through it
+            drawRoundRect(Lime, Offset(-m, -m), Size(size.width + 2 * m, size.height + 2 * m), CornerRadius(m * 2), Stroke(1.5.dp.toPx()))
+        } else Modifier)
+        .then(if (label != null) Modifier.semantics { contentDescription = label } else Modifier)
+        .clickable(src, indication = null, enabled = enabled, role = Role.Button, onClick = onClick)
 }
+
+/** An action: a word, with room around it for a thumb. */
+@Composable
+fun Word(text: String, size: TextUnit = 16.sp, color: Color = Ink2, modifier: Modifier = Modifier, weight: Int = 400, enabled: Boolean = true, onClick: () -> Unit) =
+    Box(modifier.tap(enabled, onClick = onClick).heightIn(min = 48.dp), contentAlignment = Alignment.CenterStart) { T(text, size, weight, color) }
+
+/** The top of every screen under home: back, a title, a line about it, and at most one action. */
+@Composable
+fun Bar(title: String, sub: AnnotatedString? = null, onBack: () -> Unit, action: @Composable () -> Unit = {}) =
+    Row(Modifier.padding(start = 10.dp, end = 24.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(48.dp).tap(label = "back", onClick = onBack), contentAlignment = Alignment.Center) { T("‹", 34.sp, 200, Ink) }
+        Column(Modifier.weight(1f).padding(end = 14.dp)) {
+            T(title, 22.sp, 300, lines = 1)
+            if (sub != null) BasicText(sub, style = TextStyle(Ink2, 13.sp, fontFamily = Inter), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        action()
+    }
 
 /**
  * The mark: a tach whose needle lives past the redline. On first draw it swings up from rest and overshoots
@@ -107,9 +144,10 @@ fun Modifier.tap(enabled: Boolean = true, onClick: () -> Unit): Modifier = compo
 fun Logo(size: Dp, revving: Boolean = false, modifier: Modifier = Modifier) {
     val needle = remember { Animatable(150f) }
     LaunchedEffect(Unit) { needle.animateTo(374f, spring(dampingRatio = 0.32f, stiffness = 55f)) }
-    val t = rememberInfiniteTransition(label = "rev")
-    val shiver by t.animateFloat(-1f, 1f, infiniteRepeatable(tween(55, easing = LinearEasing), RepeatMode.Reverse), label = "shiver")
-    val glow by t.animateFloat(0.55f, 1f, infiniteRepeatable(tween(420), RepeatMode.Reverse), label = "glow")
+    // an endless animation asks for every frame even when nothing reads it, so it only exists while revving
+    val t = if (revving) rememberInfiniteTransition(label = "rev") else null
+    val shiver = t?.animateFloat(-1f, 1f, infiniteRepeatable(tween(55, easing = LinearEasing), RepeatMode.Reverse), label = "shiver")
+    val glow = t?.animateFloat(0.55f, 1f, infiniteRepeatable(tween(420), RepeatMode.Reverse), label = "glow")
     Canvas(modifier.size(size)) {
         val w = this.size.width
         val c = Offset(w * 0.5f, w * 0.56f)
@@ -118,9 +156,9 @@ fun Logo(size: Dp, revving: Boolean = false, modifier: Modifier = Modifier) {
         val box = Size(r * 2, r * 2)
         drawArc(Ink.copy(alpha = 0.35f), 150f, 195f, false, tl, box, style = Stroke(w * 0.045f, cap = StrokeCap.Round))
         // the zone lights up as the needle reaches it
-        val heat = ((needle.value - 330f) / 30f).coerceIn(0f, 1f) * (if (revving) glow else 1f)
+        val heat = ((needle.value - 330f) / 30f).coerceIn(0f, 1f) * (glow?.value ?: 1f)
         drawArc(Lime.copy(alpha = 0.25f + 0.75f * heat), 350f, 40f, false, tl, box, style = Stroke(w * 0.1f, cap = StrokeCap.Round))
-        val a = Math.toRadians((needle.value + if (revving) shiver * 2.5f else 0f).toDouble())
+        val a = Math.toRadians((needle.value + (shiver?.value ?: 0f) * 2.5f).toDouble())
         val tip = Offset(c.x + (r * 0.92f * cos(a)).toFloat(), c.y + (r * 0.92f * sin(a)).toFloat())
         drawLine(Ink, c, tip, w * 0.07f, StrokeCap.Round)
         drawCircle(Ink, w * 0.065f, c)
@@ -130,14 +168,14 @@ fun Logo(size: Dp, revving: Boolean = false, modifier: Modifier = Modifier) {
 /** A lime streak racing across a hairline: the "working" signal. */
 @Composable
 fun Streak(active: Boolean, modifier: Modifier = Modifier) {
-    val t = rememberInfiniteTransition(label = "streak")
-    val x by t.animateFloat(-0.4f, 1.4f, infiniteRepeatable(tween(850, easing = LinearEasing)), label = "x")
     val on by animateFloatAsState(if (active) 1f else 0f, tween(300), label = "on")
+    val moving by remember { derivedStateOf { on > 0f } }
+    val x = if (moving) rememberInfiniteTransition(label = "streak").animateFloat(-0.4f, 1.4f, infiniteRepeatable(tween(850, easing = LinearEasing)), label = "x") else null
     Canvas(modifier.fillMaxWidth().height(2.dp)) {
         drawRect(Line)
-        if (on > 0f) {
+        if (x != null) {
             val w = size.width
-            val start = w * x
+            val start = w * x.value
             drawRect(
                 Brush.horizontalGradient(listOf(Color.Transparent, Lime.copy(alpha = on), Color.Transparent), start, start + w * 0.35f),
                 Offset(start, 0f), Size(w * 0.35f, size.height),

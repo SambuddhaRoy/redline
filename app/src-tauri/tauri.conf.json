@@ -2,12 +2,12 @@
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Redline",
   "mainBinaryName": "Redline",
-  "version": "1.0.3",
+  "version": "1.1.0",
   "identifier": "com.peregrine.app",
   "build": {
-    "beforeDevCommand": "npm run dev",
+    "beforeDevCommand": "npm run node && npm run dev",
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "npm run build",
+    "beforeBuildCommand": "npm run node && npm run build",
     "frontendDist": "../build"
   },
   "app": {
@@ -31,7 +31,9 @@
       "nsis"
     ],
     "resources": {
-      "../../service/": "service/"
+      "../../service/": "service/",
+      "redline-service.exe": "redline-service.exe",
+      "node-license.txt": "node-license.txt"
     },
     "icon": [
       "icons/32x32.png",

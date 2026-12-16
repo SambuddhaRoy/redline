@@ -184,6 +184,12 @@ export function catalog(g) {
   });
 }
 
+/** Stops a running download, which can resume later. On a stopped one: throws away what's on disk and forgets it. */
 export function cancel(id) {
-  downloads.get(id)?.abort.abort();
+  const job = downloads.get(id);
+  if (!job) return;
+  if (job.status === 'downloading') return job.abort.abort();
+  downloads.delete(id);
+  const dir = join(MODELS, id); // id is a key of the map, so never a path from outside
+  if (!existsSync(join(dir, 'model.json'))) rmSync(dir, { recursive: true, force: true });
 }

@@ -159,7 +159,7 @@ const routes = {
   // The app installs updates only when nothing would be cut off: no answer streaming, no recent use, no download
   'GET /api/idle': () => ({ idle: active === 0 && Date.now() - used > 10 * 60_000
     && engine.state !== 'starting' && !llama.installing && !trt.trt.installing && ![...downloads.values()].some((d) => d.status === 'downloading') }),
-  'GET /api/library': () => library().map((m) => ({ ...m, settings: modelSettings(m.id), fit: fit(m.bytes, gpu()), speeds: speeds[m.id] ?? {}, loaded: engine.model === m.id })),
+  'GET /api/library': () => { const g = gpu(); return library().map((m) => ({ ...m, settings: modelSettings(m.id), fit: fit(m.bytes, g), speeds: speeds[m.id] ?? {}, loaded: engine.model === m.id })); },
   'DELETE /api/library/:id': async ({ id }) => { if (engine.model === id) await unload(); remove(id); connect.resync(); },
   'POST /api/load': ({ b }) => { load(b.id).catch(() => {}); return engine; }, // progress shows in /api/status
   'POST /api/unload': () => unload(),

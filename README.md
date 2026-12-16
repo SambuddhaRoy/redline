@@ -76,9 +76,9 @@ MTP trades a quarter of Qwen4's prefill for 9% more generation. That's the right
 
 Generation on MoE models bigger than the card is bound by system RAM bandwidth for the experts on the CPU, which is why placement matters more than anything else.
 
-Each model's settings screen sets context (16K to 256K, capped at what the model supports), speculative decoding on or off, and extra llama-server flags. Settings apply at the next load; "reload with these settings" applies them now.
+Each model's settings, under it on the models screen, set context (16K to 256K, capped at what the model supports), speculative decoding on or off, and extra llama-server flags. Settings apply at the next load; "reload with these settings" applies them now.
 
-Context is the biggest speed setting. A bigger window needs a bigger KV cache in VRAM, and llama.cpp moves more of the model to system RAM to make room. Inkling generates about 46 tok/s at 64K and 22 at 256K; Qwen4 loses about a fifth going from 64K to 128K. The settings screen shows the speeds measured on your PC at each context you've used.
+Context is the biggest speed setting. A bigger window needs a bigger KV cache in VRAM, and llama.cpp moves more of the model to system RAM to make room. Inkling generates about 46 tok/s at 64K and 22 at 256K; Qwen4 loses about a fifth going from 64K to 128K. A model's settings show the speeds measured on your PC at each context you've used.
 
 ## Tuned models
 
@@ -135,7 +135,7 @@ Model ids are the file name without the quant's shard suffix, lowercased: `Inkli
 
 Redline finds the coding agents installed on the PC and adds itself to each one's list of providers. It looks at start, after a download, a deletion or a settings change, and every five minutes, so an agent you install later gets picked up too. It does nothing until you have a model.
 
-What it adds is one provider named Redline with your models, their context and output limits, and whether they read images. Your default model, keys and other providers stay as they are. The connect screen says what was connected, with an undo. An agent you disconnect there stays disconnected until you connect it again. Deleting the entry by hand doesn't count: Redline puts it back. With "connect agents automatically" off it connects nothing new and leaves an entry you deleted alone, but still keeps what's connected current.
+What it adds is one provider named Redline with your models, their context and output limits, and whether they read images. Your default model, keys and other providers stay as they are. The agents screen says what was connected, with an undo. An agent you disconnect there stays disconnected until you connect it again. Deleting the entry by hand doesn't count: Redline puts it back. With "connect agents automatically" off it connects nothing new and leaves an entry you deleted alone, but still keeps what's connected current.
 
 | Agent | Where Redline's entry goes | Use it |
 |---|---|---|
@@ -149,9 +149,9 @@ What it adds is one provider named Redline with your models, their context and o
 | Crush 1.0+ | a marked block in `~/.config/crush/crushrc`, or an entry in an older `crush.json` | the model switcher |
 | Mistral Vibe | its own file, `~/.vibe/config.d/redline.toml` | `/model` |
 | Codex CLI | its own files, `redline.config.toml` and `redline-models.json` in `~/.codex` | `codex --profile redline` |
-| Claude Code | nothing in its settings; a command in `~/.redline/bin` | copy the command from the connect screen |
+| Claude Code | nothing in its settings; a command in `~/.redline/bin` | copy the command from the agents screen |
 
-How it edits files that aren't its own: it reads the file again right before writing, writes only when something changes, swaps the new file in whole, and leaves one `.bak-redline` copy from before its first edit. The copy can hold your API keys, like the original. A file with comments, one that doesn't parse or one that's read-only stays untouched; the connect screen says which file and why, and Redline tries again every five minutes. Disconnecting removes only Redline's entry; if nothing else changed since, the file is byte for byte what it was and the copy goes too. `curl.exe -X DELETE http://127.0.0.1:47800/api/connect` disconnects everything. Uninstalling the app does it for you.
+How it edits files that aren't its own: it reads the file again right before writing, writes only when something changes, swaps the new file in whole, and leaves one `.bak-redline` copy from before its first edit. The copy can hold your API keys, like the original. A file with comments, one that doesn't parse or one that's read-only stays untouched; the agents screen says which file and why, and Redline tries again every five minutes. Disconnecting removes only Redline's entry; if nothing else changed since, the file is byte for byte what it was and the copy goes too. `curl.exe -X DELETE http://127.0.0.1:47800/api/connect` disconnects everything. Uninstalling the app does it for you.
 
 Some details per agent:
 
@@ -173,7 +173,7 @@ Anything else that speaks the OpenAI API can use `http://127.0.0.1:47800/v1` dir
 
 ## Phone remote
 
-`mobile/` is an Android app for driving coding agents on this PC from a phone: OpenCode, Hermes Agent, or anything else that speaks the [Agent Client Protocol](https://agentclientprotocol.com). The service runs the bridge (`service/phone.mjs`); the connect screen shows the pairing code, kept in `~/.redline-remote.json`. Windows asks once whether it may accept connections on private networks; allow it.
+`mobile/` is an Android app for driving coding agents on this PC from a phone: OpenCode, Hermes Agent, or anything else that speaks the [Agent Client Protocol](https://agentclientprotocol.com). The service runs the bridge (`service/phone.mjs`); the app's phone screen shows the pairing code, kept in `~/.redline-remote.json`. Windows asks once whether it may accept connections on private networks; allow it.
 
 Pairing: open the app on the same Wi-Fi. It finds the PC by UDP broadcast on port 47820 (the reply carries the PC's name and addresses, never the code), so you only type the code, once. The app saves every address the PC reports: its LAN addresses, plus its Tailscale IP and MagicDNS name when Tailscale is running. On launch, and whenever the current address stops answering, it tries them all and keeps the first that answers.
 
@@ -236,7 +236,7 @@ cd app; npm run tauri dev         # the app, which starts its own service
 
 ## Releases and updates
 
-Redline updates itself from this repo's GitHub Releases. Each release carries the installer, its signature and a `latest.json`. The app checks a minute after it starts and every 6 hours after that, downloads any update in the background, and installs it once nothing would be cut off: no request running or made in the last 10 minutes, no model downloading, and the window closed. Redline then restarts the way it was running, in the tray if it started with Windows. To install sooner, click "restart to update" in the header. Updates must be signed with the Redline key (`%USERPROFILE%\.tauri\redline.key`, kept out of the repo), and the app refuses anything else.
+Redline updates itself from this repo's GitHub Releases. Each release carries the installer, its signature and a `latest.json`. The app checks a minute after it starts and every 6 hours after that, downloads any update in the background, and installs it once nothing would be cut off: no request running or made in the last 10 minutes, no model downloading, and the window closed. Redline then restarts the way it was running, in the tray if it started with Windows. To install sooner, click "restart to update" in the app. Updates must be signed with the Redline key (`%USERPROFILE%\.tauri\redline.key`, kept out of the repo), and the app refuses anything else.
 
 To ship one: bump `version` in `app/src-tauri/tauri.conf.json`, then run `.\release.ps1 -Notes "what changed"`.
 

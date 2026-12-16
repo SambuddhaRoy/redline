@@ -1,5 +1,5 @@
 // Updates come from GitHub Releases, signed with Redline's key. The app downloads them in the background and
-// installs once Redline is idle with this window closed (src-tauri/src/lib.rs); the header button installs now.
+// installs once Redline is idle with this window closed (src-tauri/src/lib.rs); the button in the top bar installs now.
 import { inApp, shell } from './app.svelte.js';
 
 export const update = $state({ version: null, installing: false, error: '' });

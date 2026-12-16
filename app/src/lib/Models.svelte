@@ -1,224 +1,168 @@
 <script>
   import { slide } from 'svelte/transition';
-  import { api, app, fitText, gb, nameOf } from './app.svelte.js';
+  import { act, api, app, download, fitText, gb, load, nameOf, unload } from './app.svelte.js';
+  import { room, runs, suggest } from './suggest.js';
+  import Download from './Download.svelte';
+  import Llama from './Llama.svelte';
+  import ModelSettings from './ModelSettings.svelte';
+  import Trt from './Trt.svelte';
 
-  let library = $state([]);
-  let picks = $state(null); // GET /api/catalog
-  let kind = $state('llama'); // which engine's picks are listed
+  let tab = $state('picks'); // picks | trt | search
+  let opened = $state(null); // model id whose settings are open
   let query = $state('');
-  let results = $state(null);
-  let open = $state(null); // repo whose quants are listed
-  let quants = $state(null);
-  let error = $state('');
-  let confirm = $state(null); // model id waiting for a second click on delete
+  let results = $state(null), searching = $state(false);
+  let repo = $state(null), quants = $state(null); // the search result that's open, and its files
 
-  const engine = $derived(app.status?.engine);
-  const llama = $derived(app.status?.llama);
+  const engine = $derived(app.status?.engine), llama = $derived(app.status?.llama);
+  const free = $derived(app.status?.pc?.disk_free ?? Infinity);
   const downloads = $derived((app.status?.downloads ?? []).filter((d) => d.status !== 'done'));
-
-  const trt = $derived(app.status?.trt);
-  const refresh = () => Promise.all([api('/api/library').then((l) => (library = l)), api('/api/catalog').then((c) => (picks = c))]).catch((e) => (error = e.message));
   const busy = $derived(new Set(downloads.filter((d) => d.status === 'downloading').map((d) => d.id)));
-  // re-read the library when a download finishes or the loaded model changes
-  const finished = $derived((app.status?.downloads ?? []).filter((d) => d.status === 'done').length);
-  $effect(() => { finished; engine?.model; engine?.state; trt?.installed; refresh(); });
+  const picks = $derived((app.picks?.models ?? []).filter((c) => c.engine === (tab === 'trt' ? 'trt' : 'llama')));
+  const best = $derived(suggest(app.picks?.models ?? [], free)[0]);
+  const failed = $derived(engine?.state === 'error' ? app.library?.find((m) => m.id === engine.model) : null);
+  const K = (c) => `${Math.round(c / 1024)}K context`;
 
-  async function act(fn) {
-    error = '';
-    try { await fn(); } catch (e) { error = e.message; }
-    refresh();
-  }
   async function find(e) {
     e.preventDefault();
     if (!query.trim()) return;
-    open = null;
-    results = 'searching';
+    repo = results = null;
+    searching = true;
     await act(async () => (results = await api('/api/search?q=' + encodeURIComponent(query.trim()))));
-    if (results === 'searching') results = null;
+    searching = false;
   }
-  async function pick(repo) {
-    if (open === repo) return (open = null);
-    open = repo;
+  async function pick(r) {
+    if (repo === r) return (repo = null);
+    repo = r;
     quants = null;
-    await act(async () => (quants = await api('/api/quants?repo=' + encodeURIComponent(repo))));
+    await act(async () => { const q = await api('/api/quants?repo=' + encodeURIComponent(r)); if (repo === r) quants = q; });
+    if (app.error && repo === r) repo = null;
   }
-  const speed = (r) => r && [r.tokens_per_s && `${r.tokens_per_s} tok/s`, r.prefill_per_s && `${r.prefill_per_s.toLocaleString()} prefill`].filter(Boolean).join(' · ');
+  const tabs = [['picks', 'picked for this PC'], ['trt', 'TensorRT'], ['search', 'search Hugging Face']];
 </script>
+
+{#snippet get(m, r = m)}
+  {#if m.downloaded || app.library?.some((x) => x.id === m.id)}<span class="muted small">on this PC</span>
+  {:else if busy.has(m.id)}<span class="muted small">downloading</span>
+  {:else if !room(m, free)}<span class="muted small">not enough disk space</span>
+  {:else if runs(m)}<button class="pill quiet primary" aria-label="Download {r.name ?? r.repo} {m.quant}" onclick={() => download({ repo: r.repo, file: m.file })}>download</button>{/if}
+{/snippet}
 
 <main class="page">
   <h1 class="display">models</h1>
 
-  {#if llama && !llama.tag}
-    <section class="note card">
-      {#if llama.installing}
-        <p>Installing llama.cpp for your GPU… {Math.round(llama.progress * 100)}%</p>
-        <span class="bar"><span style="width: {llama.progress * 100}%"></span></span>
-      {:else}
-        <p>llama.cpp isn't installed. {llama.error ?? ''}</p>
-        <button class="pill primary" onclick={() => act(() => api('/api/llama', 'POST'))}>install</button>
-      {/if}
+  {#if llama && !llama.tag}<section><Llama /></section>{/if}
+
+  {#if engine?.state === 'error'}
+    <section class="failed" role="alert">
+      <div class="row">
+        <div><b class="error-text">{failed ? nameOf(failed) : engine.model} didn't load</b></div>
+        {#if failed}<button class="pill quiet" onclick={() => (opened = failed.id)}>settings</button>{/if}
+        <button class="pill quiet" onclick={unload}>dismiss</button>
+        {#if failed}<button class="pill quiet primary" onclick={() => load(failed.id)}>try again</button>{/if}
+      </div>
+      <pre>{engine.error}</pre>
     </section>
   {/if}
 
-  {#if engine}
-    <p class="engine">
-      {#if engine.state === 'ready'}<span class="accent">{engine.model}</span> loaded{#if engine.last_request}<span class="muted"> · last answer {speed(engine.last_request)}</span>{/if}
-      {:else if engine.state === 'starting'}loading <span class="accent">{engine.model}</span>…
-      {:else if engine.state === 'error'}<span class="error-text">{engine.model} failed to load</span>
-      {:else}<span class="muted">No model loaded. OpenCode and Hermes load one when they ask for it.</span>{/if}
-    </p>
-    {#if engine.state === 'error'}<pre class="log">{engine.error}</pre>{/if}
+  {#if downloads.length}
+    <section>
+      <h2>downloads</h2>
+      <ul class="rows">
+        {#each downloads as d (d.id)}<li transition:slide><Download {d} /></li>{/each}
+      </ul>
+    </section>
   {/if}
 
   <section>
-    <h2 class="eyebrow">on this PC</h2>
-    {#if !library.length}<p class="muted">Nothing downloaded yet. Pick one below.</p>{/if}
+    <h2>on this PC</h2>
+    {#if app.library?.length === 0}<p class="muted">{downloads.length ? 'Your first model shows up here when its download is done.' : 'Nothing yet. Pick a model below.'}</p>{/if}
     <ul class="rows">
-      {#each library as m (m.id)}
+      {#each app.library ?? [] as m (m.id)}
+        {@const on = engine?.model === m.id && engine.state !== 'error'}
         <li>
-          <div class="what">
-            <b>{nameOf(m)}</b>
-            <span class="muted small">{m.engine === 'trt' ? 'TensorRT · ' : ''}{m.quant} · {gb(m.bytes)} · {fitText[m.fit] ?? ''} · {m.settings.context / 1024}K context</span>
+          <div class="row">
+            <div class="what">
+              <b class:accent={on}>{nameOf(m)}</b>
+              <span class="muted small">{m.engine === 'trt' ? 'TensorRT · ' : ''}{m.quant} · {gb(m.bytes)} · {K(m.settings.context)}{m.fit === 'gpu' ? '' : ` · ${fitText[m.fit] ?? m.fit}`}</span>
+            </div>
+            <button class="pill quiet" class:ink={opened === m.id} aria-expanded={opened === m.id} aria-label="Settings for {nameOf(m)} {m.quant}" onclick={() => (opened = opened === m.id ? null : m.id)}>settings</button>
+            {#if on}<button class="pill quiet do" aria-label="Unload {nameOf(m)} {m.quant}" onclick={unload}>{engine.state === 'starting' ? 'cancel' : 'unload'}</button>
+            {:else}<button class="pill quiet primary do" aria-label="Load {nameOf(m)} {m.quant}" onclick={() => load(m.id)}>load</button>{/if}
           </div>
-          {#if m.loaded || (engine?.model === m.id && engine.state === 'starting')}
-            <button class="pill quiet" onclick={() => act(() => api('/api/unload', 'POST'))}>unload</button>
-          {:else}
-            <button class="pill quiet primary" onclick={() => act(() => api('/api/load', 'POST', { id: m.id }))}>load</button>
-          {/if}
-          <button class="pill quiet" onclick={() => { app.settingsFor = m.id; app.screen = 'settings'; }}>settings</button>
-          <button class="pill quiet" onclick={() => (confirm === m.id ? act(() => api('/api/library/' + m.id, 'DELETE')).then(() => (confirm = null)) : (confirm = m.id))}>
-            {confirm === m.id ? `delete ${gb(m.bytes)}?` : 'delete'}
-          </button>
-        </li>
-      {/each}
-      {#each downloads as d (d.id)}
-        <li transition:slide>
-          <div class="what">
-            <b>{d.id}</b>
-            <span class="muted small">
-              {d.status === 'downloading' ? `${gb(d.done)} of ${gb(d.bytes)}` : d.status === 'error' ? d.error : 'cancelled'}
-            </span>
-            <span class="bar"><span style="width: {(d.done / (d.bytes || 1)) * 100}%"></span></span>
-          </div>
-          {#if d.status === 'downloading'}
-            <button class="pill quiet" onclick={() => act(() => api('/api/downloads/' + d.id, 'DELETE'))}>cancel</button>
-          {:else}
-            <button class="pill quiet primary" onclick={() => act(() => api('/api/downloads', 'POST', { repo: d.repo, file: d.file }))}>resume</button>
-          {/if}
+          {#if opened === m.id}<ModelSettings {m} />{/if}
         </li>
       {/each}
     </ul>
   </section>
 
   <section>
-    <div class="head">
-      <h2 class="eyebrow">picked for your card</h2>
-      <div class="segmented" role="group" aria-label="Engine">
-        <button aria-pressed={kind === 'llama'} onclick={() => (kind = 'llama')}>llama.cpp</button>
-        <button aria-pressed={kind === 'trt'} onclick={() => (kind = 'trt')}>TensorRT</button>
-      </div>
+    <h2>get more</h2>
+    <div class="segmented tabs" role="group" aria-label="Where from">
+      {#each tabs as [key, label]}<button aria-pressed={tab === key} onclick={() => (tab = key)}>{label}</button>{/each}
     </div>
-    {#if kind === 'llama'}
-      <p class="muted small">The best model we found in each size, with settings measured for it. Bigger models are smarter and slower.</p>
-    {:else}
-      <p class="muted small">NVIDIA's own engine. It reads long prompts much faster than llama.cpp, and runs only these models, which must fit on the card whole.</p>
-      {#if trt && !trt.installed}
-        <div class="note card">
-          {#if trt.installing}
-            <p>{trt.step}…</p>
-            <span class="bar"><span style="width: {trt.progress * 100}%"></span></span>
-            <p class="muted small">This takes 10 to 30 minutes, mostly downloading. You can keep using Redline.</p>
-          {:else if picks?.trt.blocker}
-            <p>{picks.trt.blocker}</p>
-          {:else}
-            <p>TensorRT runs in a small Linux environment that Redline sets up and can remove again. It takes about 18 GB, plus a copy of the model you last ran on it.</p>
-            {#if trt.error}<p class="error-text small">{trt.error}</p>{/if}
-            <button class="pill primary" onclick={() => act(() => api('/api/trt', 'POST'))}>{trt.error ? 'try again' : 'set up TensorRT'}</button>
-          {/if}
-        </div>
-      {/if}
-    {/if}
-    <ul class="rows">
-      {#each (picks?.models ?? []).filter((c) => c.engine === kind) as c (c.id)}
-        <li class:dim={c.fit !== 'gpu' && c.fit !== 'partial'}>
-          <span class="size num">{c.size}</span>
-          <div class="what">
-            <b>{c.name}</b>
-            <span class="small">{c.note}</span>
-            <span class="muted small">{c.quant} · {gb(c.bytes)} · {fitText[c.fit] ?? c.fit} · {c.context ? `${c.context / 1024}K context · ` : ''}{c.license}</span>
-          </div>
-          {#if c.downloaded}<span class="muted">downloaded</span>
-          {:else if busy.has(c.id)}<span class="muted">downloading</span>
-          {:else if (c.fit === 'gpu' || c.fit === 'partial') && (kind === 'llama' || trt?.installed)}
-            <button class="pill quiet primary" onclick={() => act(() => api('/api/downloads', 'POST', { repo: c.repo, file: c.file }))}>download</button>
-          {/if}
-        </li>
-      {/each}
-    </ul>
-  </section>
 
-  <section>
-    <h2 class="eyebrow">or search hugging face</h2>
-    <form onsubmit={find}>
-      <input class="field" placeholder="qwen, gemma, inkling…" bind:value={query} aria-label="Search GGUF models" />
-      <button class="pill primary">search</button>
-    </form>
-    {#if results === 'searching'}<p class="muted">Searching…</p>
-    {:else if results?.length === 0}<p class="muted">No GGUF models match.</p>
-    {:else if results}
+    {#if tab === 'search'}
+      <form onsubmit={find}>
+        <input class="field" type="search" placeholder="qwen, gemma, gpt-oss" bind:value={query} aria-label="Search GGUF models on Hugging Face" />
+        <button class="pill primary" disabled={searching}>search</button>
+      </form>
+      {#if searching}<p class="muted" role="status">Searching…</p>
+      {:else if results?.length === 0}<p class="muted" role="status">No GGUF models match.</p>{/if}
       <ul class="rows">
-        {#each results as r (r.repo)}
-          <li class="result">
-            <button class="what" onclick={() => pick(r.repo)} aria-expanded={open === r.repo}>
-              <b>{r.repo}</b>
-              <span class="muted small">{(r.downloads ?? 0).toLocaleString()} downloads</span>
+        {#each results ?? [] as r (r.repo)}
+          <li>
+            <button class="row repo" onclick={() => pick(r.repo)} aria-expanded={repo === r.repo}>
+              <b>{r.repo}</b><span class="muted small num">{(r.downloads ?? 0).toLocaleString()} downloads</span>
             </button>
+            {#if repo === r.repo}
+              <div class="quants" transition:slide={{ duration: 200 }}>
+                {#if !quants}<p class="muted small">Reading the file list…</p>{:else if !quants.length}<p class="muted small">No GGUF files in this one.</p>{/if}
+                {#each quants ?? [] as q (q.file)}
+                  <div class="quant" class:dim={!runs(q)}>
+                    <span class="q">{q.quant}</span>
+                    <span class="muted small num">{gb(q.bytes)} · {fitText[q.fit] ?? q.fit}</span>
+                    {@render get(q, r)}
+                  </div>
+                {/each}
+              </div>
+            {/if}
           </li>
-          {#if open === r.repo}
-            <li class="quants" transition:slide>
-              {#if !quants}<p class="muted">Reading the repo…</p>{:else if !quants.length}<p class="muted">No GGUF files in this repo.</p>{/if}
-              {#each quants ?? [] as q (q.file)}
-                <div class="quant" class:dim={q.fit === 'too big'}>
-                  <span class="q">{q.quant}</span>
-                  <span class="muted small">{gb(q.bytes)} · {fitText[q.fit] ?? ''}</span>
-                  {#if q.downloaded}<span class="muted small">downloaded</span>
-                  {:else}<button class="pill quiet primary" onclick={() => act(() => api('/api/downloads', 'POST', { repo: r.repo, file: q.file }))}>download</button>{/if}
-                </div>
-              {/each}
-            </li>
-          {/if}
         {/each}
+      </ul>
+    {:else}
+      {#if tab === 'trt' && app.status?.trt && !app.status.trt.installed}<Trt />
+      {:else}<p class="muted small intro">{tab === 'trt' ? "These run on NVIDIA's own engine and must fit on the card whole." : 'The best model we found in each size, with settings we measured for it. Bigger models are smarter and slower.'}</p>{/if}
+      <ul class="rows">
+        {#each picks as c (c.id)}
+          <li class="row" class:dim={!runs(c)}>
+            <span class="size num">{c.size}</span>
+            <div class="what">
+              <b>{c.name}{#if c === best && !c.downloaded}<span class="accent small best">best for this PC</span>{/if}</b>
+              <span class="small">{c.note}</span>
+              <span class="muted small">{c.quant} · {gb(c.bytes)} · {fitText[c.fit] ?? c.fit} · {c.license}</span>
+            </div>
+            {#if tab === 'picks' || app.status?.trt?.installed}{@render get(c)}{/if}
+          </li>
+        {:else}<li class="muted small">{app.offline ? '' : 'Looking at this PC…'}</li>{/each}
       </ul>
     {/if}
   </section>
-  {#if error}<p class="error">{error}</p>{/if}
 </main>
 
 <style>
-  .page { max-width: 1040px; margin: 0 auto; padding: var(--sp-6) var(--pad) var(--sp-8); display: flex; flex-direction: column; gap: var(--sp-6); }
-  h1 { margin: 0; font-size: clamp(64px, 8vw, 112px); }
-  h2 { margin: 0 0 var(--sp-2); }
-  p { margin: 0; }
-  .small { font-size: 13px; }
-  .note { margin: var(--sp-3) 0; padding: var(--sp-4) var(--sp-5); align-items: flex-start; display: flex; flex-direction: column; gap: var(--sp-3); }
-  .engine { font-size: 20px; font-weight: 300; }
-  .error-text { color: #ff6b5b; }
-  .log { margin: 0; padding: var(--sp-3) var(--sp-4); background: var(--surface); border-radius: var(--r-sm); font-size: 12px; white-space: pre-wrap; max-height: 180px; overflow: auto; }
-  .rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
-  .rows > li { display: flex; align-items: center; gap: var(--sp-5); padding: var(--sp-2) 0; border-bottom: 1px solid var(--line); }
-  .what { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; text-align: left; }
-  .what b { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .what .bar { margin-top: var(--sp-1); }
-  .result .what { min-height: var(--hit); justify-content: center; }
-  .head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0 var(--sp-5); }
-  .size { width: 64px; font-size: 26px; font-weight: 200; letter-spacing: -0.03em; }
-  .head + p { margin-bottom: var(--sp-3); }
-  .quants { flex-direction: column; align-items: stretch !important; padding-left: var(--sp-5) !important; }
+  .failed pre { margin: 0; padding: var(--sp-3) var(--sp-4); background: var(--surface); border-radius: var(--r-sm); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 40vh; overflow: auto; user-select: text; }
+  .do { min-width: 56px; justify-content: flex-end; }
+  .tabs { font-size: 18px; margin-bottom: var(--sp-2); }
+  .intro { margin-bottom: var(--sp-2); }
+  .size { width: 56px; font-size: 26px; font-weight: 200; letter-spacing: -0.03em; }
+  .best { margin-left: var(--sp-3); font-weight: 400; }
+  .repo { width: 100%; min-height: var(--hit); justify-content: space-between; align-items: center; text-align: left; }
+  .repo b { overflow-wrap: anywhere; }
+  .quants { padding: 0 0 var(--sp-3) var(--sp-5); }
   .quant { display: flex; align-items: center; gap: var(--sp-4); min-height: var(--hit); }
-  .quant .q { width: 160px; }
-  .quant .muted:first-of-type { flex: 1; }
-  .dim { opacity: 0.45; }
-  form { display: flex; gap: var(--sp-4); align-items: center; }
-  form .field { flex: 1; }
-  .error { background: var(--surface); padding: var(--sp-3) var(--sp-4); border-radius: var(--r-sm); font-size: 14px; }
+  .q { width: 150px; overflow-wrap: anywhere; }
+  .quant .num { flex: 1; }
+  .dim { opacity: 0.5; }
+  form { display: flex; gap: var(--sp-4); align-items: center; margin-bottom: var(--sp-3); }
+  form .field { flex: 1; min-width: 0; }
 </style>

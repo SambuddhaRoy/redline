@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -29,7 +30,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -42,12 +42,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
@@ -96,7 +96,7 @@ fun FilesScreen(bridge: Bridge, start: String?, pick: String?, onBack: () -> Uni
         }
     }
     fun go(p: String) { naming = null; trail.add(p) }
-    fun back() { if (trail.size > 1) trail.removeAt(trail.size - 1) else onBack() }
+    fun back() { if (naming != null) naming = null else if (trail.size > 1) trail.removeAt(trail.size - 1) else onBack() }
     BackHandler { back() }
 
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { uri ->
@@ -113,16 +113,9 @@ fun FilesScreen(bridge: Bridge, start: String?, pick: String?, onBack: () -> Uni
     Column(Modifier.fillMaxSize().imePadding()) {
         val shown = node
         val text = (shown as? Opened)?.let { o -> if (o.bytes.take(4096).any { it == 0.toByte() }) null else String(o.bytes, Charsets.UTF_8) }
-        Row(Modifier.padding(start = 12.dp, end = 20.dp, top = 8.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-            T("‹", 34.sp, 200, Ink, Modifier.tap(onClick = ::back).padding(horizontal = 10.dp))
-            Column(Modifier.weight(1f)) {
-                T(leaf((shown as? Folder)?.json?.optString("path") ?: path ?: "this pc").lowercase(), 22.sp, 300, lines = 1)
-                BasicText((shown as? Folder)?.json?.optString("path") ?: path.orEmpty(), style = TextStyle(Ink3, 12.sp, fontFamily = Inter), maxLines = 1, overflow = TextOverflow.StartEllipsis)
-            }
-            if (shown is Opened) {
-                Spacer(Modifier.width(16.dp))
-                T("save", 15.sp, 400, Lime, Modifier.tap { save.launch(leaf(shown.path)) })
-            }
+        val at = (shown as? Folder)?.json?.optString("path") ?: path
+        Bar(leaf(at ?: "this pc").lowercase(), AnnotatedString(bridge.short(at.orEmpty())), ::back) {
+            if (shown is Opened) Word("save", 17.sp, Lime) { save.launch(leaf(shown.path)) }
         }
         Box(Modifier.fillMaxWidth().height(1.dp).background(Line))
         AnimatedVisibility(note != null || error != null) {
@@ -140,32 +133,31 @@ fun FilesScreen(bridge: Bridge, start: String?, pick: String?, onBack: () -> Uni
         if (pick != null && shown is Folder) {
             val here = shown.json.getString("path")
             Box(Modifier.fillMaxWidth().height(1.dp).background(Line))
-            Column(Modifier.padding(horizontal = 24.dp, vertical = 14.dp)) {
-                val name = naming
-                if (name != null) {
-                    Row(verticalAlignment = Alignment.Bottom) {
-                        Box(Modifier.weight(1f)) { Field("new folder in ${leaf(here).lowercase()}", name, "my-project") { naming = it } }
-                        Spacer(Modifier.width(16.dp))
-                        T("make", 19.sp, 400, if (name.isNotBlank()) Lime else Ink3, Modifier.padding(bottom = 10.dp).tap(enabled = name.isNotBlank()) {
-                            scope.launch {
-                                try { go(bridge.mkdir(here.trimEnd('\\', '/') + (if ('\\' in here) "\\" else "/") + name.trim())) } catch (e: Exception) { error = e.message }
-                            }
-                        })
+            val name = naming
+            if (name != null) {
+                val focus = remember { FocusRequester() }
+                LaunchedEffect(Unit) { focus.requestFocus() }
+                fun make() {
+                    if (name.isNotBlank()) scope.launch {
+                        try { go(bridge.mkdir(here.trimEnd('\\', '/') + (if ('\\' in here) "\\" else "/") + name.trim())) } catch (e: Exception) { error = e.message }
                     }
-                    Spacer(Modifier.height(14.dp))
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (name == null) T("new folder", 16.sp, 400, Ink2, Modifier.tap { naming = "" })
+                Row(Modifier.padding(horizontal = 24.dp, vertical = 14.dp), verticalAlignment = Alignment.Bottom) {
+                    Box(Modifier.weight(1f)) { Field("new folder in ${leaf(here).lowercase()}", name, "my-project", modifier = Modifier.focusRequester(focus), onDone = ::make) { naming = it } }
+                    Spacer(Modifier.width(20.dp))
+                    Word("make", 22.sp, Lime, weight = 300, enabled = name.isNotBlank(), onClick = ::make)
+                }
+            } else {
+                Row(Modifier.padding(horizontal = 24.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Word("new folder") { naming = "" }
                     Spacer(Modifier.weight(1f))
-                    Row(Modifier.clip(RoundedCornerShape(50)).background(Volt).tap(enabled = !starting) {
+                    if (starting) { Spin(14.dp); Spacer(Modifier.width(12.dp)) }
+                    Word("start ${pick.lowercase()} here", 22.sp, Lime, weight = 300, enabled = !starting) {
                         starting = true
                         scope.launch {
                             try { onPick(here) } catch (e: Exception) { error = e.message }
                             starting = false
                         }
-                    }.padding(horizontal = 22.dp, vertical = 13.dp), verticalAlignment = Alignment.CenterVertically) {
-                        T("start ${pick.lowercase()} here", 16.sp, 500, androidx.compose.ui.graphics.Color.Black)
-                        if (starting) { Spacer(Modifier.width(10.dp)); Spin(14.dp, androidx.compose.ui.graphics.Color.Black) }
                     }
                 }
             }
@@ -178,16 +170,16 @@ private fun FolderList(dir: JSONObject, picking: Boolean, onOpen: (String) -> Un
     val entries = remember(dir) { dir.getJSONArray("entries").let { a -> (0 until a.length()).map { a.getJSONObject(it) } } }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 24.dp, vertical = 10.dp)) {
         dir.optString("parent").takeIf { it.isNotEmpty() && it != "null" }?.let { up ->
-            item { T("‹ ${leaf(up).lowercase()}", 15.sp, 400, Ink2, Modifier.fillMaxWidth().tap { onOpen(up) }.padding(vertical = 10.dp)) }
+            item { Word("up to ${leaf(up).lowercase()}", 15.sp, modifier = Modifier.fillMaxWidth()) { onOpen(up) } }
         }
         if (entries.isEmpty()) item { T("empty", 15.sp, 400, Ink3, Modifier.padding(vertical = 10.dp)) }
         items(entries, key = { it.getString("path") }) { e ->
             val isDir = e.getBoolean("dir")
             val hidden = e.getString("name").startsWith(".")
             // while picking a folder, files are context, not destinations
-            Row(Modifier.fillMaxWidth().tap(enabled = isDir || !picking) { onOpen(e.getString("path")) }.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                T(e.getString("name") + if (isDir) "/" else "", 18.sp, 300, if (hidden || (picking && !isDir)) Ink3 else Ink, Modifier.weight(1f), lines = 1)
-                if (!isDir) T(sizeText(e.optLong("size")), 13.sp, 400, Ink3)
+            Row(Modifier.fillMaxWidth().tap(enabled = isDir || !picking) { onOpen(e.getString("path")) }.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                T(e.getString("name") + if (isDir) "/" else "", 18.sp, 300, if (hidden) Ink2 else Ink, Modifier.weight(1f), lines = 1)
+                if (!isDir) T(sizeText(e.optLong("size")), 13.sp, 400, Ink2)
             }
         }
     }

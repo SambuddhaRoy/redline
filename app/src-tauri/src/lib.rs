@@ -1,5 +1,5 @@
-//! Redline's desktop shell. It runs the Redline service (service/redline.mjs: the OpenAI API OpenCode and Hermes
-//! use, downloads, the phone bridge) with the system's Node, keeps a tray icon, and shows the management window.
+//! Redline's desktop shell. It runs the Redline service (service/redline.mjs: the OpenAI API the coding agents use,
+//! downloads, the phone bridge) with the Node it ships with, keeps a tray icon, and shows the management window.
 //! Closing the window leaves everything running; Quit in the tray stops the service and frees the GPU.
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
@@ -22,28 +22,32 @@ struct Service(Mutex<Option<Child>>, Mutex<Option<String>>); // the node process
 #[derive(Default)]
 struct Pending(Mutex<Option<(Update, Vec<u8>)>>); // a downloaded, signature-checked update waiting to install
 
-/// The service ships as a resource; in `tauri dev` it sits in the repo.
-fn service_path(app: &AppHandle) -> PathBuf {
-    let bundled = app.path().resource_dir().map(|d| d.join("service").join("redline.mjs"));
-    match bundled {
-        // resource_dir() is a verbatim \\?\ path, which Node can't resolve its imports from
-        Ok(p) if p.exists() => PathBuf::from(p.to_string_lossy().trim_start_matches(r"\\?\").to_string()),
-        _ => PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../service/redline.mjs"),
+/// Node (a plain copy, named so that Task Manager and the installer can tell it from other Nodes) and the service,
+/// both shipped as resources; in `tauri dev` they sit in the repo.
+fn service_paths(app: &AppHandle) -> (PathBuf, PathBuf) {
+    // resource_dir() is a verbatim \\?\ path, which Node can't resolve its imports from
+    let dir = app.path().resource_dir().map(|d| PathBuf::from(d.to_string_lossy().trim_start_matches(r"\\?\").to_string()));
+    match dir {
+        Ok(d) if !cfg!(debug_assertions) => (d.join("redline-service.exe"), d.join("service").join("redline.mjs")),
+        _ => {
+            let here = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+            (here.join("redline-service.exe"), here.join("../../service/redline.mjs"))
+        }
     }
 }
 
 fn start_service(app: &AppHandle) {
     let state = app.state::<Service>();
     let log = dirs_log(app);
+    let (node, script) = service_paths(app);
     let child = std::fs::File::create(&log).and_then(|out| {
         let err = out.try_clone()?;
-        Command::new("node").arg(service_path(app)).stdin(Stdio::null()).stdout(out).stderr(err)
+        Command::new(node).arg(script).stdin(Stdio::null()).stdout(out).stderr(err)
             .creation_flags(CREATE_NO_WINDOW).spawn()
     });
     match child {
         Ok(c) => *state.0.lock().unwrap() = Some(c),
-        Err(e) => *state.1.lock().unwrap() = Some(format!(
-            "Couldn't start the Redline service: {e}. It needs Node.js 22 or newer from nodejs.org.")),
+        Err(e) => *state.1.lock().unwrap() = Some(format!("Couldn't start the Redline service: {e}. Installing Redline again fixes a missing file.")),
     }
 }
 
@@ -180,11 +184,29 @@ fn set_background(on: bool) -> Result<(), String> {
     ok.then_some(()).ok_or_else(|| "Windows didn't accept the change to the startup list.".into())
 }
 
+/// Opens a web page in the user's browser.
+#[tauri::command]
+fn open_url(url: String) -> Result<(), String> {
+    if !url.starts_with("https://") {
+        return Err("Only https links can be opened.".into());
+    }
+    Command::new("rundll32").args(["url.dll,FileProtocolHandler", &url]).spawn().map(drop).map_err(|e| e.to_string())
+}
+
+/// WebView2 keeps drawing, at the screen's full rate, in a hidden or minimized window until it's told to stop.
+fn draw(app: &AppHandle, on: bool) {
+    if let Some(w) = app.get_webview_window("main") {
+        let view: &tauri::Webview = w.as_ref();
+        let _ = if on { view.show() } else { view.hide() };
+    }
+}
+
 fn show(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.unminimize();
         let _ = w.show();
         let _ = w.set_focus();
+        draw(app, true);
     }
 }
 
@@ -218,7 +240,7 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(Service::default())
         .manage(Pending::default())
-        .invoke_handler(tauri::generate_handler![service_error, get_background, set_background, update_version, install_update])
+        .invoke_handler(tauri::generate_handler![service_error, get_background, set_background, update_version, install_update, open_url])
         .setup(|app| {
             let handle = app.handle();
             tray(handle)?;
@@ -226,16 +248,22 @@ pub fn run() {
             start_service(handle);
             auto_update(handle.clone());
             // The window starts hidden (tauri.conf.json); a sign-in launch leaves it that way.
-            if !std::env::args().any(|a| a == "--background") {
+            if std::env::args().any(|a| a == "--background") {
+                draw(handle, false);
+            } else {
                 show(handle);
             }
             Ok(())
         })
-        .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
+        .on_window_event(|window, event| match event {
+            WindowEvent::CloseRequested { api, .. } => {
                 api.prevent_close();
                 let _ = window.hide();
+                draw(window.app_handle(), false);
             }
+            // minimizing sizes it to nothing
+            WindowEvent::Resized(s) => draw(window.app_handle(), s.width > 0 && window.is_visible().unwrap_or(true)),
+            _ => {}
         })
         .build(tauri::generate_context!())
         .expect("error while building Redline")

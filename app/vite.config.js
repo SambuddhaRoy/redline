@@ -23,6 +23,7 @@ export default defineConfig(() => ({
           port: 1421,
         }
       : undefined,
+    fs: { allow: ["../site"] }, // the wave behind the app is the website's (site/wave.js)
     watch: {
       // 3. tell Vite to ignore watching `src-tauri`
       ignored: ["**/src-tauri/**"],

@@ -33,6 +33,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
@@ -230,11 +231,12 @@ private fun Blocks(blocks: List<Block>, size: TextUnit, color: Color) {
                 Box(Modifier.weight(1f)) { Blocks(remember(b.text) { parseBlocks(b.text) }, size, Ink2) }
             }
             is Table -> Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(22.dp)) {
-                // one column at a time so widths line up; cells stay on one line and the table scrolls sideways
+                // one column at a time so widths line up; cells stay on one line, all equally tall, and the table scrolls sideways
+                val tall = Modifier.height(with(LocalDensity.current) { (size * 1.8f).toDp() })
                 for (c in b.head.indices) Column(horizontalAlignment = when (b.align.getOrNull(c)) { 'r' -> Alignment.End; 'c' -> Alignment.CenterHorizontally; else -> Alignment.Start }) {
                     Rich(b.head[c], size * 0.9f, Ink2, 600, single = true)
                     Spacer(Modifier.height(6.dp))
-                    for (r in b.rows) Box(Modifier.padding(vertical = 4.dp)) { Rich(r.getOrElse(c) { "" }, size * 0.94f, color, single = true) }
+                    for (r in b.rows) Box(tall, contentAlignment = Alignment.CenterStart) { Rich(r.getOrElse(c) { "" }, size * 0.94f, color, single = true) }
                 }
             }
             Rule -> Box(Modifier.padding(vertical = 6.dp).fillMaxWidth().height(1.dp).background(Line))
@@ -247,7 +249,7 @@ fun copyText(ctx: Context, text: String) =
 
 /** A code block: language, copy, syntax colors, sideways scroll. [numbers] adds line numbers (the file viewer). */
 @Composable
-fun Code(code: String, lang: String = "", label: String = lang.ifEmpty { "code" }, numbers: Boolean = false) {
+fun Code(code: String, lang: String = "", numbers: Boolean = false) {
     val ctx = LocalContext.current
     var copied by remember { mutableStateOf(false) }
     LaunchedEffect(copied) { if (copied) { delay(1400); copied = false } }
@@ -255,8 +257,8 @@ fun Code(code: String, lang: String = "", label: String = lang.ifEmpty { "code" 
     val styled = remember(code, lang, palette) { highlight(code, lang) }
     Column(Modifier.padding(top = 2.dp).fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Well)) {
         Row(Modifier.padding(start = 14.dp, end = 6.dp, top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            T(label.lowercase(), 11.sp, 500, Ink3, Modifier.weight(1f), lines = 1)
-            T(if (copied) "copied" else "copy", 12.sp, 500, if (copied) Lime else Ink2, Modifier.tap { copyText(ctx, code); copied = true }.padding(8.dp))
+            T(lang.lowercase().ifEmpty { "code" }, 12.sp, 500, Ink2, Modifier.weight(1f), lines = 1)
+            T(if (copied) "copied" else "copy", 13.sp, 500, if (copied) Lime else Ink2, Modifier.tap { copyText(ctx, code); copied = true }.padding(horizontal = 10.dp, vertical = 12.dp))
         }
         val style = TextStyle(Ink2, 12.5.sp, fontFamily = Mono, lineHeight = 18.sp)
         Row(Modifier.horizontalScroll(rememberScrollState()).padding(start = 14.dp, end = 14.dp, bottom = 12.dp)) {
@@ -282,6 +284,8 @@ private val HASH_COMMENTS = setOf("py", "python", "sh", "bash", "shell", "zsh", 
     "yaml", "yml", "toml", "r", "perl", "pl", "make", "makefile", "dockerfile", "conf", "ini", "nix", "ex", "elixir", "cmake", "env", "gitignore")
 private val DASH_COMMENTS = setOf("sql", "lua", "hs", "haskell", "elm")
 
+private val PLAIN = setOf("output", "txt", "text", "log", "csv")
+
 /** Three-tone highlighting: keywords and calls bright, strings and numbers in the accent, comments faint. */
 fun highlight(code: String, lang: String): AnnotatedString {
     val l = lang.lowercase()
@@ -291,7 +295,7 @@ fun highlight(code: String, lang: String): AnnotatedString {
             withStyle(SpanStyle(color = when { line.startsWith("+") -> Lime; line.startsWith("-") -> Hot; line.startsWith("@@") -> Ink3; else -> Ink2 })) { append(line) }
         }
     }
-    if (code.length > 150_000) return AnnotatedString(code) // ponytail: huge files stay plain rather than slow
+    if (l in PLAIN || code.length > 150_000) return AnnotatedString(code) // ponytail: huge files stay plain rather than slow
     val comment = buildString {
         append(if (l in HASH_COMMENTS) """#[^\n]*""" else """//[^\n]*|/\*[\s\S]*?\*/""")
         if (l in DASH_COMMENTS) append("""|--[^\n]*""")
