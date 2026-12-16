@@ -86,7 +86,7 @@ function flags(m, s, g) {
   const [ctk, ctv] = t.kv ?? ['q8_0', 'q8_0'];
   const a = ['-m', join(m.dir, m.file), '--host', '127.0.0.1', '--port', String(ENGINE_PORT), '--alias', m.id,
     '-c', String(s.context), '-fa', 'auto', '--jinja', '--no-webui',
-    // Measured natively against bare llama-server (README), one change at a time. q8 KV: Inkling 757 -> 945 prefill,
+    // Measured natively against bare llama-server (docs/speed.md), one change at a time. q8 KV: Inkling 757 -> 945 prefill,
     // 43 -> 52 decode. ub 1024: +25-50% prefill; 2048 costs Inkling a fifth of its decode. Default fit target (1 GiB):
     // at 256 MiB the Windows driver spills VRAM into shared memory and Qwen4 falls to 135/24 tok/s.
     // No -ngl/-ot: --fit measures the real buffers and offloads from the back, which beat a static plan.

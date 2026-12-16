@@ -1,4 +1,4 @@
-// Redline's own picks: one model per size for each engine, with the settings measured for it (README, "Tuned models").
+// Redline's own picks: one model per size for each engine, with the settings measured for it (docs/speed.md, "Tuned models").
 // Anything else on Hugging Face still runs, with the general flags in engine.mjs.
 import { GiB } from './config.mjs';
 

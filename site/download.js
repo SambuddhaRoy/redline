@@ -10,7 +10,7 @@ try {
   const releases = (await r.json()).filter((x) => !x.draft && !x.prerelease);
   for (const [id, ending, needs] of [['exe', '-setup.exe', 'Windows 11, 64-bit'], ['apk', '.apk', 'Android 11 or newer']]) {
     const [rel, file] = releases.map((x) => [x, x.assets.find((a) => a.name.endsWith(ending))]).find(([, f]) => f) ?? [];
-    if (!file) { $(`${id}-about`).textContent = `${needs}. Comes with the next release`; continue; }
+    if (!file) { $(`${id}-about`).textContent = `${needs}. Comes with version 1.1`; $('soon').hidden = false; continue; }
     $(id).href = file.browser_download_url;
     $(`${id}-about`).textContent = `${rel.tag_name.replace(/^v/, 'Version ')}, ${Math.round(file.size / 1e6)} MB. ${needs}`;
   }
