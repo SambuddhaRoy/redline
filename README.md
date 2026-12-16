@@ -1,6 +1,10 @@
 # Redline
 
-Redline runs GGUF models on your NVIDIA GPU with llama.cpp, tuned for agent work, and connects them to the coding agents on your PC: OpenCode, Cline, Hermes Agent, Claude Code, Codex, Copilot CLI, Pi, Goose, Kilo Code, Crush and Mistral Vibe. A phone app drives OpenCode, Hermes and other agents on the PC from anywhere.
+Redline runs open models on your NVIDIA GPU, tuned for agent work, and connects them to the coding agents on your PC: OpenCode, Cline, Hermes Agent, Claude Code, Codex, Copilot CLI, Pi, Goose, Kilo Code, Crush and Mistral Vibe. A phone app drives OpenCode, Hermes and other agents on the PC from anywhere.
+
+It has two engines. llama.cpp runs any GGUF model, including ones bigger than the card. TensorRT-LLM is NVIDIA's own engine: an optional install, for a short list of models that fit on the card whole.
+
+You need Windows 11, an NVIDIA RTX card, 16 GB of memory and [Node.js](https://nodejs.org) 22 or newer.
 
 - `service/`: the whole backend, one Node process with no dependencies (Node 22+). `node service/redline.mjs` runs it without the app.
 - `app/`: the desktop app (Tauri 2 + Svelte). It downloads models, sets them up and shows which agents are connected. There's no chat in it; you chat in your agent or on the phone.
@@ -12,12 +16,14 @@ Everything lives in `%USERPROFILE%\.redline`: `models\`, the llama.cpp build in 
 
 ```
 Redline.exe (tray) ──spawns──> node service/redline.mjs
-                                  ├─ 127.0.0.1:47800/v1   OpenAI API ──> llama-server on :47801, one model at a time
+                                  ├─ 127.0.0.1:47800/v1   OpenAI API ──> llama-server or trtllm-serve on :47801, one model at a time
                                   ├─ 127.0.0.1:47800/api  models, downloads, settings, connect (the desktop app uses this)
                                   └─ 0.0.0.0:47820        phone bridge (pairing code required) + UDP discovery
 ```
 
 On first start the service downloads the newest Windows CUDA 13 build of llama.cpp from its GitHub releases. The settings screen updates it.
+
+TensorRT-LLM has no Windows build, so the models screen offers to set it up in a WSL distro of its own, named `Redline`.
 
 A request that names a model that isn't loaded loads it first, so you never have to open the app to start one. OpenCode or the phone asking for a model is enough.
 
@@ -27,21 +33,21 @@ Redline starts llama-server with flags measured on this machine, not the default
 
 - q8_0 KV cache, `-ub 1024 -b 2048`, one slot (it gets the whole context window).
 - llama.cpp's own `--fit` places the layers, at its default 1 GiB of headroom. Don't lower it: at 256 MiB the Windows driver spills VRAM into shared system memory, and Qwen4 fell from 1,400/80 to 135/24 tok/s.
-- Speculative decoding: a model's own MTP head drafts 2 tokens. A separate DSpark drafter is used only when the whole model fits on the GPU; with experts in system RAM it slowed Inkling down.
+- Speculative decoding: a model's own MTP head drafts 2 tokens, or the number that measured fastest for that model (see [Tuned models](#tuned-models)). A separate DSpark drafter is used only when the whole model fits on the GPU; with experts in system RAM it slowed Inkling down.
 - When the whole model fits in free RAM, weights load without mmap, so llama.cpp repacks the CPU-side experts for its CPU kernels (Inkling prefill 308 -> 2,163 tok/s in one test). With less RAM free it keeps mmap: on Windows, no-mmap commits a copy of the whole file, and paging that copy to disk cut Inkling's generation to 17 tok/s.
 - `reasoning_effort` from the client reaches the chat template. Templates accept different words (Qwen4 only `low`, `high`, `xhigh`), so when llama-server refuses one, Redline retries with the nearest the model accepts: `max` becomes `xhigh`, `medium` becomes `high`.
 - Reasoning works the way Claude's thinking does: the model keeps it for the tool calls of the current request and drops it once you send a new message. OpenCode sends it back, so the model doesn't lose its plan between tool calls, and the cached conversation still matches what the model wrote, so each tool call reads only the new tokens.
 - Long conversations compact themselves, like Claude Code's autocompact. When a request passes 85% of the context window, the model summarizes the older part and Redline sends that summary plus the recent messages instead, keeping each tool result with its call. Clients keep sending the full history, so Redline remembers the summary and swaps it in on every later request. On Qwen4 a 15K-token conversation compacts in 4 to 9 seconds, because llama-server already has it cached. OpenCode compacts on its own at three quarters of the window, so for OpenCode this is a backstop; it matters for clients that don't compact, which ran into llama-server's "exceeds the available context size" error before.
 
-Measured natively on an RTX 5070 Ti 16 GB, Ryzen 7 9700X, 31 GB RAM, llama.cpp b13171, 64K context, 13-17K-token prompts, 600 tokens out, the second of two runs. "Bare" is `llama-server -m <model> -c 65536 --jinja` with everything else at its defaults. Neither model fits in 16 GB, so part of each sits in system RAM.
+Measured natively on an RTX 5070 Ti 16 GB, Ryzen 7 9700X, 31 GB RAM, llama.cpp b13267, 64K context, 13-17K-token prompts, 600 tokens out, the median of three runs. "Bare" is `llama-server -m <model> -c 65536 --jinja` with everything else at its defaults. Neither model fits in 16 GB, so part of each sits in system RAM.
 
 | tok/s | Inkling 2 Mini UD-Q4_K_XL (16.4 GB) prefill / generation | Qwen4 35B-A3B UD-IQ3_XXS (26.8 GB) prefill / generation |
 |---|---|---|
-| bare llama.cpp | 594 / 37.5 | 1,348 / 78.3 |
-| Redline | **1,410 / 50.9** | **1,942 / 91.5** |
-| | 2.4x / 1.36x | 1.44x / 1.17x |
+| bare llama.cpp | 580 / 35.1 | 1,257 / 73.6 |
+| Redline | **1,304 / 48.2** | **1,792 / 84.7** |
+| | 2.2x / 1.37x | 1.43x / 1.15x |
 
-Each change on its own, from bare:
+Each change on its own, from bare, on an older build (b13171):
 
 | Change | Inkling | Qwen4 |
 |---|---|---|
@@ -61,9 +67,54 @@ Each model's settings screen sets context (16K to 256K, capped at what the model
 
 Context is the biggest speed setting. A bigger window needs a bigger KV cache in VRAM, and llama.cpp moves more of the model to system RAM to make room. Inkling generates about 46 tok/s at 64K and 22 at 256K; Qwen4 loses about a fifth going from 64K to 128K. The settings screen shows the speeds measured on your PC at each context you've used.
 
+## Tuned models
+
+The models screen starts with one pick per size for each engine. `service/catalog.mjs` holds them with their settings, which were measured on the PC described above. Speeds are medians of at least three runs with prompts of 13K to 17K tokens and 600 tokens out. OpenCode was the agent for the coding tasks. Spark ran those at 64K and Qwen4 at 128K.
+
+The coding column counts passes out of six runs: fix a bug until the test passes, add a flag to a small program, and add key expiry to a two-file store, twice each, with a seven-minute limit. Six runs is a small sample. It separates models that finish work from models that don't, and little more.
+
+**llama.cpp**
+
+| Size | Model | Context | tok/s read / written | Coding | All six took |
+|---|---|---|---|---|---|
+| 2B | LFM3 1.7B Q8_0 | 128K | 26,569 / 277.9 | 5 of 6 | 15 min |
+| 4B | Spark X2.6 4B Q8_0 | 128K | 8,746 / 140.6 | 6 of 6 | 4 min |
+| 9B | Ornith 1.5 9B Q6_K | 64K | 4,736 / 205.5 | 6 of 6 | 3.5 min |
+| 15B | MiniCPM5 15B Q4_K_M | 64K | 7,383 / 265.4 | 6 of 6 | 2 min |
+| 25B | Inkling 2 Mini UD-Q4_K_XL | 64K | 1,304 / 48.2 | 6 of 6 | 5.5 min |
+| 35B | Qwen4 35B-A3B UD-IQ3_XXS | 64K | 1,792 / 84.7 | 6 of 6 | 5 min |
+
+**TensorRT**
+
+| Size | Model | Context | tok/s read / written | Coding | All six took |
+|---|---|---|---|---|---|
+| 2B | Qwen3.5 2B BF16 | 128K | 20,601 / 171.4 | 1 of 6 | 32 min |
+| 4B | Qwen3.5 4B BF16 | 64K | 9,001 / 81.2 | 4 of 6 | 16 min |
+| 9B | Ornith 1.5 9B NVFP4 | 64K | 6,248 / 119.5 | 6 of 6 | 8 min |
+
+The TensorRT 2B answers questions and makes single tool calls correctly, but repeats itself in a loop on a whole coding task. For coding on an RTX card, take Ornith 9B or anything larger on llama.cpp.
+
+What tuning changed, against `llama-server` with default settings on the same file:
+
+- Ornith 9B writes 2.2 times as fast (89.8 to 200.8) with its own MTP head drafting 4 tokens instead of none.
+- Spark writes 35% faster with its DSpark drafter at 4 tokens, and reads 6% slower. MiniCPM5 writes 21% faster at 3.
+- LFM3 gains nothing from tuning. It uses a 16-bit cache, because the q8 cache Redline uses elsewhere costs it 8% of its writing speed.
+- Inkling and Qwen4 don't fit in 16 GB, so their gains come from a smaller cache and bigger batches (the table above).
+
+## TensorRT
+
+The models screen sets it up under "TensorRT". It downloads Ubuntu, PyTorch, the CUDA compiler and TensorRT-LLM 1.3.0 into a WSL distro named `Redline`, about 18 GB in `~/.redline/trt`, and never touches your other distros. It needs an RTX 30 card or newer (RTX 50 for the NVFP4 models), driver 615 or newer, and WSL 2.4.4 or newer. "Remove" in settings deletes the distro and everything in it.
+
+How it compares with llama.cpp:
+
+- The model, its cache and its buffers must all fit in VRAM. Nothing spills into system memory. Redline checks before it loads, and says how much is missing.
+- Loading takes 60 to 95 seconds instead of seconds, because the engine compiles its kernels each time. WSL reads Windows files at 130 MB/s, so Redline pipes the model in as a tar stream (520 MB/s) and keeps the last one on the Linux disk.
+- The models with recurrent layers (the 2B, 4B and 9B) can only resume a prompt where the engine kept a snapshot of that state. Redline turns that on. Without it every agent turn read the whole conversation again.
+- It refuses requests with fields it doesn't know, so Redline drops those.
+
 ## Getting models
 
-Search Hugging Face from the models screen. Each repo lists its quants with their size and whether they fit: on the GPU, partly in system RAM (slower), or too big. Split GGUFs download as one model. A DSpark drafter in the same repo comes along automatically. So does the vision projector (`mmproj`, F16), which lets the model read screenshots and images the agent opens. It runs on the GPU when the whole model fits there, otherwise on the CPU, so it doesn't push more of the model out of VRAM. Connected agents are told which models take images, so they never send one to a model that can't read it.
+The models screen starts with Redline's picks. Below them you can search Hugging Face for anything else. Each repo lists its quants with their size and whether they fit: on the GPU, partly in system RAM (slower), or too big. Split GGUFs download as one model. A DSpark drafter in the same repo comes along automatically. So does the vision projector (`mmproj`, F16), which lets the model read screenshots and images the agent opens. It runs on the GPU when the whole model fits there, otherwise on the CPU, so it doesn't push more of the model out of VRAM. Connected agents are told which models take images, so they never send one to a model that can't read it.
 
 Model ids are the file name without the quant's shard suffix, lowercased: `Inkling-2-Mini-UD-Q4_K_XL.gguf` becomes `inkling-2-mini-ud-q4-k-xl`.
 
@@ -141,21 +192,23 @@ The app is `Redline-Android.apk` on the [releases page](https://github.com/Sambu
 | Route | |
 |---|---|
 | `GET /v1/models` | Downloaded models with `context_length` |
-| `POST /v1/chat/completions`, `/v1/completions`, ... | Proxied to llama-server, loading the model first if needed |
+| `POST /v1/chat/completions`, `/v1/responses`, `/v1/messages`, ... | Proxied to the engine, loading the model first if needed |
 | `GET /api/status` | Engine state, GPU, llama.cpp build, downloads |
 | `GET /api/library`, `DELETE /api/library/:id` | Downloaded models with settings and fit |
 | `POST /api/load {"id"}`, `POST /api/unload` | |
 | `GET /api/search?q=`, `GET /api/quants?repo=` | Hugging Face search, a repo's quants with fit |
 | `POST /api/downloads {"repo","file"}`, `DELETE /api/downloads/:id` | |
 | `PUT /api/settings/:id` | `context`, `spec`, `extra` |
+| `GET /api/catalog` | Redline's picks, and what this PC lacks for TensorRT |
 | `POST /api/llama` | Install or update llama.cpp |
+| `POST`/`DELETE /api/trt` | Set up or remove TensorRT |
 | `GET /api/connect` | Each agent: installed, connected, turned off, error, command |
 | `PUT /api/connect {"auto"}` | Connect agents automatically, or not |
 | `POST`/`DELETE /api/connect/:id`, `DELETE /api/connect` | Connect or disconnect one; disconnect all |
 | `PUT /api/connect/opencode {"guides"}` | Redline's guides in OpenCode |
 | `GET /api/phone` | Pairing code, port, addresses, harnesses |
 
-`REDLINE_HOME`, `REDLINE_PORT` and `REDLINE_REMOTE_PORT` move the data folder and ports. The engine runs on `REDLINE_PORT + 1`. Logs: `~/.redline/logs/engine.log` for llama-server, and the app's `service.log` in `%LOCALAPPDATA%\com.peregrine.app\logs`.
+`REDLINE_HOME`, `REDLINE_PORT` and `REDLINE_REMOTE_PORT` move the data folder and ports. The engine runs on `REDLINE_PORT + 1`. Logs: `~/.redline/logs/engine.log` for the engine, and the app's `service.log` in `%LOCALAPPDATA%\com.peregrine.app\logs`.
 
 ## Working on it
 
@@ -163,6 +216,7 @@ The app is `Redline-Android.apk` on the [releases page](https://github.com/Sambu
 node service/redline.mjs          # the service alone
 node service/compact.test.mjs     # autocompact against a fake llama-server
 node service/connect.test.mjs     # connecting agents, in a throwaway home folder
+node service/catalog.test.mjs     # the picks against Hugging Face: do the files exist, and at these sizes
 cd app; npm run tauri dev         # the app, which starts its own service
 ```
 
