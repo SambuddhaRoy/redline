@@ -33,11 +33,11 @@ async function findCard() {
     .map(([, name, total, free]) => ({ name, total_mib: +total, used_mib: null, free_mib: +free, cc: 0, driver: null, shared: false }));
   if (!cards.length) return (other.gpu = null);
   // Vulkan counts half the PC's memory as a built-in card's own. The driver's registry entry has the real amount.
-  const reg = await run('reg', ['query', 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}', '/s']);
-  const own = Object.fromEntries(reg.split(/\r?\n(?=HKEY)/).flatMap((k) => {
-    const name = k.match(/DriverDesc\s+REG_SZ\s+(.+)/)?.[1].trim(), bytes = k.match(/HardwareInformation\.qwMemorySize\s+REG_QWORD\s+(0x[\da-f]+)/i)?.[1];
-    return name ? [[name, Number(bytes ?? 0) / 2 ** 20]] : [];
-  }));
+  // One value at a time: reading the whole branch takes 25 s
+  const read = async (value) => [...(await run('reg', ['query', 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}', '/s', '/v', value]))
+    .matchAll(/^(HKEY\S.*?)\s*\r?\n\s+\S+\s+REG_\w+\s+(.+?)\s*$/gm)].map(([, key, v]) => [key, v]);
+  const bytes = Object.fromEntries(await read('HardwareInformation.qwMemorySize'));
+  const own = Object.fromEntries((await read('DriverDesc')).map(([key, name]) => [name, Number(bytes[key] ?? 0) / 2 ** 20]));
   for (const c of cards) c.shared = c.name in own && own[c.name] < c.total_mib / 2;
   other.gpu = cards.sort((a, b) => a.shared - b.shared || b.total_mib - a.total_mib)[0];
 }

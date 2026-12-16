@@ -7,7 +7,6 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Shader
 import android.graphics.Typeface
-import androidx.activity.ComponentActivity
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -22,10 +21,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -51,7 +50,7 @@ fun Wave(on: Boolean) {
     val shown by animateFloatAsState(if (on) 1f else 0f, tween(400), label = "wave")
     val visible by remember { derivedStateOf { shown > 0f } }
     if (!on && !visible) return
-    val activity = LocalContext.current as ComponentActivity
+    val owner = LocalLifecycleOwner.current
     val density = LocalDensity.current
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val field = remember(constraints.maxWidth, constraints.maxHeight, density.density) {
@@ -60,7 +59,7 @@ fun Wave(on: Boolean) {
         var frame by remember { mutableIntStateOf(0) }
         val light = !Theme.dark
         LaunchedEffect(field, light) {
-            activity.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            owner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
                 var dt = 1f // the first frame has nothing to ease from
                 do {
                     withContext(Dispatchers.Default) { field.step(dt, light) }

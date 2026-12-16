@@ -57,7 +57,7 @@
           <h2>this PC</h2>
           <dl>
             <div><dt class="muted">graphics</dt><dd>{s.gpu?.name ?? 'no separate graphics card'}{#if card}, {whole(card)}{:else if s.gpu}, uses system memory{/if}</dd></div>
-            <div><dt class="muted">memory</dt><dd>{whole(ram)}</dd></div>
+            <div><dt class="muted">memory</dt><dd>{Math.ceil(ram / G)} GB</dd></div>
             <div><dt class="muted">free on disk</dt><dd>{gb(s.pc.disk_free)}</dd></div>
           </dl>
           <p class="so">{#if card}Models up to {whole(card - 2.5 * G)} fit on the card and answer fast. Models up to {upTo} run too, partly from system memory and slower.
