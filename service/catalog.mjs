@@ -11,8 +11,8 @@ export const CATALOG = [
     note: 'Very fast. Good for quick edits and simple tool calls, not for long jobs on its own.',
     license: 'LFM license: free unless your company makes over $10M a year',
     tune: { kv: ['f16', 'f16'] } }, // q8 saves 0.3 GB and costs 8% of its writing speed
-  // Nanbeige 4.3 3B scores higher in public tests. Here both passed every coding task it finished, and Spark took a fifth
-  // of the time, reads 2.5 times as fast and has room for twice the context.
+  // Nanbeige 4.3 3B scores higher in public tests. Here it passed 5 of 6 coding tasks to Spark's 6 and took five times as
+  // long, and Spark has room for twice the context.
   { size: '4B', name: 'Spark X2.6 4B', engine: 'llama', repo: 'XHToken/Spark-X2.6-4B-GGUF',
     files: [{ vram: 12, file: 'Spark-X2.6-4B-Q8_0.gguf', bytes: 4375021824, context: 131072 },
       { vram: 8, file: 'Spark-X2.6-4B-Q4_K_M.gguf', bytes: 3543441312, context: 65536 }],
@@ -40,20 +40,20 @@ export const CATALOG = [
 
   // TensorRT-LLM: the whole model and its context must fit in VRAM. cc: oldest GPU generation (12 = RTX 50, 8.9 = RTX 40).
   // kv: bytes of cache per token. think: the parser expects thinking, but the template only does it when asked.
+  // Tried and left out: Nemotron 3 Nano 4B (passed 1 coding task of 12), Qwen3 14B (2 of 6), Gemma 4 12B (runs out of
+  // memory on 16 GB: the engine builds it unquantized first).
   { size: '2B', name: 'Qwen3.5 2B', engine: 'trt', repo: 'Qwen/Qwen3.5-2B', quant: 'BF16', bytes: 4548221488, context: 131072, context_max: 262144,
-    note: 'Unquantized. Better at calling tools than its size suggests.', license: 'Apache 2.0',
+    note: 'For quick questions and single tool calls. Too small to finish a coding job.', license: 'Apache 2.0',
     trt: { cc: 8.6, kv: 12288, recurrent: true, think: true, args: ['--tool_parser', 'qwen3_coder', '--reasoning_parser', 'qwen3_5'] },
+    tune: { sampling: { temperature: 1, top_p: 0.95, top_k: 20, presence_penalty: 1.5 } } },
+  { size: '4B', name: 'Qwen3.5 4B', engine: 'trt', repo: 'Qwen/Qwen3.5-4B', quant: 'BF16', bytes: 9319828096, context: 65536, context_max: 262144,
+    note: 'Finishes small coding tasks, though not every time. Runs on RTX 30 cards and newer.', license: 'Apache 2.0',
+    trt: { cc: 8.6, kv: 16384, recurrent: true, think: true, args: ['--tool_parser', 'qwen3_coder', '--reasoning_parser', 'qwen3_5'] },
     tune: { sampling: { temperature: 0.6, top_p: 0.95, top_k: 20 } } },
-  { size: '4B', name: 'Nemotron 3 Nano 4B', engine: 'trt', repo: 'nvidia/NVIDIA-Nemotron-3-Nano-4B-FP8', quant: 'FP8', bytes: 5267055808, context: 131072, context_max: 262144,
-    note: "NVIDIA's own small agent model. Built for speed and very long inputs.", license: 'NVIDIA Nemotron Open Model License',
-    trt: { cc: 8.9, kv: 8192, kv_dtype: 'fp8', recurrent: true, args: ['--tool_parser', 'qwen3_coder', '--reasoning_parser', 'nano-v3'] }, tune: {} },
   { size: '9B', name: 'Ornith 1.5 9B', engine: 'trt', repo: 'ornith-ai/Ornith-1.5-9B-NVFP4', quant: 'NVFP4', bytes: 8818103892, context: 65536, context_max: 262144,
     note: 'The same model as the llama.cpp 9B, on the engine that reads prompts fastest.', license: 'MIT',
     trt: { cc: 12, kv: 16384, kv_dtype: 'fp8', recurrent: true, think: true, args: ['--tool_parser', 'qwen3_coder', '--reasoning_parser', 'qwen3_5'] },
     tune: { sampling: { temperature: 0.6, top_p: 0.95, top_k: 20 } } },
-  { size: '14B', name: 'Qwen3 14B', engine: 'trt', repo: 'nvidia/Qwen3-14B-NVFP4', quant: 'NVFP4', bytes: 10544431632, context: 32768, context_max: 40960,
-    note: 'The biggest that fits a 16 GB card on this engine. Its short context limits it to small tasks.', license: 'Apache 2.0',
-    trt: { cc: 12, kv: 81920, kv_dtype: 'fp8', args: ['--tool_parser', 'qwen3', '--reasoning_parser', 'qwen3'] }, tune: {} },
 ];
 
 export const entryFor = (m) => CATALOG.find((c) => c.repo === m.repo);

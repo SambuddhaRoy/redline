@@ -26,4 +26,4 @@ for (const c of CATALOG) {
   }
   console.log(c.engine.padEnd(5), c.size.padEnd(4), c.repo, '|', license, '|', c.license);
 }
-assert.equal(trtContext(CATALOG.find((c) => c.repo.includes('Qwen3-14B')), card(12)), 0);
+assert.equal(trtContext(CATALOG.find((c) => c.repo.includes('9B-NVFP4')), card(8)), 0);
