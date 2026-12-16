@@ -3,26 +3,41 @@
 //   http://127.0.0.1:47800/api   management for the desktop app: models, downloads, settings, connections
 //   0.0.0.0:47820 (+ UDP)        phone bridge, guarded by a pairing code
 import { createServer, request as httpRequest } from 'node:http';
-import { appendFileSync } from 'node:fs';
+import { execFile } from 'node:child_process';
+import { appendFileSync, statfsSync } from 'node:fs';
+import { cpus, totalmem } from 'node:os';
 import { join } from 'node:path';
-import { ENGINE_PORT, LOGS, PORT, gpu, modelSettings, saveModelSettings } from './config.mjs';
+import { ENGINE_PORT, HOME, LOGS, PORT, gpu, modelSettings, saveModelSettings } from './config.mjs';
 import * as connect from './connect.mjs';
 import { entryFor } from './catalog.mjs';
 import { compact } from './compact.mjs';
-import { engine, ensure, inflight, installLlama, llama, load, record, shutdown, speeds, unload } from './engine.mjs';
+import { engine, ensure, inflight, installLlama, llama, load, prepare, record, shutdown, speeds, unload } from './engine.mjs';
 import { cancel, catalog, download, downloads, fit, library, quants, remove, search } from './hub.mjs';
 import { phoneInfo, startPhone } from './phone.mjs';
 import * as trt from './trt.mjs';
 
-const VERSION = '1.0.3';
+const VERSION = '1.1.0';
 let active = 0, used = 0; // /v1 requests in flight, and when the last one ended
 // The desktop app's webview, and Vite while working on its UI. Other web pages get no access: a page in your
 // browser could otherwise delete models or rewrite your OpenCode config.
 const ORIGINS = new Set(['http://tauri.localhost', 'tauri://localhost', 'http://localhost:1420']);
 
+// OpenCode, for people who have no coding agent yet. winget ships with Windows 11 and puts it on PATH.
+const opencode = { installing: false, error: null };
+function installOpencode() {
+  if (opencode.installing) return;
+  Object.assign(opencode, { installing: true, error: null });
+  execFile('winget', ['install', '--id', 'Anomaly.OpenCode', '-e', '--silent', '--accept-source-agreements', '--accept-package-agreements', '--disable-interactivity'],
+    { windowsHide: true }, (e, out) => {
+      Object.assign(opencode, { installing: false, error: !e ? null : e.code === 'ENOENT' ? "This PC doesn't have winget. Get OpenCode from opencode.ai."
+        : out.trim().split(/\r?\n/).filter((l) => /[a-z]{3}/i.test(l)).at(-1) ?? e.message });
+      connect.rescan();
+    });
+}
+
 const status = () => {
-  const g = gpu();
-  return { version: VERSION, gpu: g, engine, llama, trt: trt.trt, downloads: [...downloads.values()].map(({ abort, ...d }) => d) };
+  const g = gpu(), disk = statfsSync(HOME);
+  return { version: VERSION, pc: { ram: totalmem(), disk_free: disk.bavail * disk.bsize, cpu: cpus()[0].model.trim() }, gpu: g, engine, llama, trt: trt.trt, opencode, downloads: [...downloads.values()].map(({ abort, ...d }) => d) };
 };
 
 const send = (res, code, body) => {
@@ -163,6 +178,7 @@ const routes = {
   'DELETE /api/downloads/:id': ({ id }) => cancel(id),
   'PUT /api/settings/:id': ({ id, b }) => { const s = saveModelSettings(id, b); connect.resync(); return s; },
   'POST /api/llama': () => { installLlama(); return llama; },
+  'POST /api/opencode': () => { installOpencode(); return opencode; },
   'GET /api/connect': () => connect.status(),
   'PUT /api/connect': ({ b }) => connect.change(b), // { auto } or { seen: true }
   'DELETE /api/connect': () => connect.disconnectAll(),
@@ -218,7 +234,7 @@ server.listen(PORT, '127.0.0.1', () => {
   console.log(`\n  redline ${VERSION}\n  api       http://127.0.0.1:${PORT}/v1`);
   startPhone(status);
   connect.start();
-  if (!llama.tag) installLlama();
+  prepare();
   // models downloaded before 1.0.1 lack the vision projector; fetching them again only downloads the missing files
   for (const m of library()) if (m.mmproj === undefined) download(m.repo, m.file, connect.resync).catch(() => {});
 });

@@ -1,12 +1,23 @@
 # Redline
 
-Redline runs open models on your NVIDIA GPU, tuned for agent work, and connects them to the coding agents on your PC: OpenCode, Cline, Hermes Agent, Claude Code, Codex, Copilot CLI, Pi, Goose, Kilo Code, Crush and Mistral Vibe. A phone app drives OpenCode, Hermes and other agents on the PC from anywhere.
+Redline runs open models on your own PC, tuned for agent work, and connects them to the coding agents on your PC: OpenCode, Cline, Hermes Agent, Claude Code, Codex, Copilot CLI, Pi, Goose, Kilo Code, Crush and Mistral Vibe. A phone app drives OpenCode, Hermes and other agents on the PC from anywhere.
 
-It has two engines. llama.cpp runs any GGUF model, including ones bigger than the card. TensorRT-LLM is NVIDIA's own engine: an optional install, for a short list of models that fit on the card whole.
+It has two engines. llama.cpp runs any GGUF model, including ones bigger than the card, and works with any graphics card or none. TensorRT-LLM is NVIDIA's own engine: an optional install, for a short list of models that fit on an RTX card whole.
 
-You need Windows 11, an NVIDIA RTX card, 16 GB of memory and [Node.js](https://nodejs.org) 22 or newer.
+You need Windows 11. What else depends on the size of model:
 
-- `service/`: the whole backend, one Node process with no dependencies (Node 22+). `node service/redline.mjs` runs it without the app.
+| Size | Graphics card memory | System memory |
+|---|---|---|
+| 2B | none needed, 4 GB makes it fast | 8 GB |
+| 4B | 8 GB | 16 GB |
+| 9B | 12 GB, or 8 GB for a smaller file | 16 GB |
+| 15B | 12 GB | 16 GB |
+| 25B | 12 GB | 32 GB |
+| 35B | 16 GB | 32 GB |
+
+These are recommendations. With less card memory a model still runs, partly from system memory and slower. Only TensorRT needs an NVIDIA RTX card.
+
+- `service/`: the whole backend, one Node process with no dependencies. The app ships with its own Node; `node service/redline.mjs` runs it without the app (Node 22+).
 - `app/`: the desktop app (Tauri 2 + Svelte). It downloads models, sets them up and shows which agents are connected. There's no chat in it; you chat in your agent or on the phone.
 - `mobile/`: the Android app.
 
@@ -15,13 +26,15 @@ Everything lives in `%USERPROFILE%\.redline`: `models\`, the llama.cpp build in 
 ## How it fits together
 
 ```
-Redline.exe (tray) ──spawns──> node service/redline.mjs
+Redline.exe (tray) ──spawns──> redline-service.exe (Node) service/redline.mjs
                                   ├─ 127.0.0.1:47800/v1   OpenAI API ──> llama-server or trtllm-serve on :47801, one model at a time
                                   ├─ 127.0.0.1:47800/api  models, downloads, settings, connect (the desktop app uses this)
                                   └─ 0.0.0.0:47820        phone bridge (pairing code required) + UDP discovery
 ```
 
-On first start the service downloads the newest Windows CUDA 13 build of llama.cpp from its GitHub releases. The settings screen updates it.
+On first start the service downloads llama.cpp's newest Windows build from its GitHub releases. NVIDIA cards from the GTX 16 on, with driver 580 or newer, get the CUDA 13 build. Every other PC gets the Vulkan build, which runs on AMD and Intel cards, older NVIDIA ones, and the processor alone. The settings screen updates it.
+
+Without a graphics card of its own, a PC can still run the small models. LFM3 1.7B on a Ryzen 7 9700X alone reads 239 tokens a second and writes 16.5. That's fine for questions. An agent's first prompt, 13K tokens or so, takes about a minute to read.
 
 TensorRT-LLM has no Windows build, so the models screen offers to set it up in a WSL distro of its own, named `Redline`.
 
@@ -160,7 +173,7 @@ Anything else that speaks the OpenAI API can use `http://127.0.0.1:47800/v1` dir
 
 ## Phone remote
 
-`mobile/` is an Android app for driving coding agents on this PC from a phone: OpenCode, Hermes Agent, or anything else that speaks the [Agent Client Protocol](https://agentclientprotocol.com). The service runs the bridge (`service/phone.mjs`); the connect screen shows the pairing code, kept in `~/.redline-remote.json`. Windows asks once whether Node may accept connections on private networks; allow it.
+`mobile/` is an Android app for driving coding agents on this PC from a phone: OpenCode, Hermes Agent, or anything else that speaks the [Agent Client Protocol](https://agentclientprotocol.com). The service runs the bridge (`service/phone.mjs`); the connect screen shows the pairing code, kept in `~/.redline-remote.json`. Windows asks once whether it may accept connections on private networks; allow it.
 
 Pairing: open the app on the same Wi-Fi. It finds the PC by UDP broadcast on port 47820 (the reply carries the PC's name and addresses, never the code), so you only type the code, once. The app saves every address the PC reports: its LAN addresses, plus its Tailscale IP and MagicDNS name when Tailscale is running. On launch, and whenever the current address stops answering, it tries them all and keeps the first that answers.
 
@@ -193,7 +206,7 @@ The app is `Redline-Android.apk` on the [releases page](https://github.com/Sambu
 |---|---|
 | `GET /v1/models` | Downloaded models with `context_length` |
 | `POST /v1/chat/completions`, `/v1/responses`, `/v1/messages`, ... | Proxied to the engine, loading the model first if needed |
-| `GET /api/status` | Engine state, GPU, llama.cpp build, downloads |
+| `GET /api/status` | Engine state, graphics card, memory, llama.cpp build, downloads |
 | `GET /api/library`, `DELETE /api/library/:id` | Downloaded models with settings and fit |
 | `POST /api/load {"id"}`, `POST /api/unload` | |
 | `GET /api/search?q=`, `GET /api/quants?repo=` | Hugging Face search, a repo's quants with fit |
@@ -202,13 +215,14 @@ The app is `Redline-Android.apk` on the [releases page](https://github.com/Sambu
 | `GET /api/catalog` | Redline's picks, and what this PC lacks for TensorRT |
 | `POST /api/llama` | Install or update llama.cpp |
 | `POST`/`DELETE /api/trt` | Set up or remove TensorRT |
+| `POST /api/opencode` | Install OpenCode with winget |
 | `GET /api/connect` | Each agent: installed, connected, turned off, error, command |
 | `PUT /api/connect {"auto"}` | Connect agents automatically, or not |
 | `POST`/`DELETE /api/connect/:id`, `DELETE /api/connect` | Connect or disconnect one; disconnect all |
 | `PUT /api/connect/opencode {"guides"}` | Redline's guides in OpenCode |
 | `GET /api/phone` | Pairing code, port, addresses, harnesses |
 
-`REDLINE_HOME`, `REDLINE_PORT` and `REDLINE_REMOTE_PORT` move the data folder and ports. The engine runs on `REDLINE_PORT + 1`. Logs: `~/.redline/logs/engine.log` for the engine, and the app's `service.log` in `%LOCALAPPDATA%\com.peregrine.app\logs`.
+`REDLINE_HOME`, `REDLINE_PORT` and `REDLINE_REMOTE_PORT` move the data folder and ports. `REDLINE_GPU=other` ignores NVIDIA cards, to test the rest. The engine runs on `REDLINE_PORT + 1`. Logs: `~/.redline/logs/engine.log` for the engine, and the app's `service.log` in `%LOCALAPPDATA%\com.peregrine.app\logs`.
 
 ## Working on it
 

@@ -47,14 +47,19 @@ export function saveLinks(patch) {
   save();
 }
 
-/** The NVIDIA card CUDA puts first: the newest, then the one with the most memory. cc: 12 for RTX 50, 8.9 RTX 40, 8.6 RTX 30. */
+/** The graphics card on a PC without an NVIDIA one, as llama.cpp's Vulkan build sees it (engine.mjs fills it in). */
+export const other = { gpu: null };
+/** The card models run on. NVIDIA: the one CUDA puts first, the newest, then the one with the most memory. cc: 12 for
+ *  RTX 50, 8.9 RTX 40, 8.6 RTX 30, 0 for other makers. shared: built into the processor, so its memory is the PC's.
+ *  REDLINE_GPU=other ignores NVIDIA cards, to test the rest. */
 export function gpu() {
-  try {
+  if (process.env.REDLINE_GPU !== 'other') try {
     const [best] = execFileSync('nvidia-smi', ['--query-gpu=name,memory.total,memory.used,compute_cap,driver_version', '--format=csv,noheader,nounits'],
       { encoding: 'utf8', windowsHide: true, timeout: 5000 }).trim().split('\n').map((l) => l.split(',').map((s) => s.trim())).sort((a, b) => b[3] - a[3] || b[1] - a[1]);
     const [name, total, used, cc, driver] = best;
-    return { name, total_mib: +total, used_mib: +used, free_mib: total - used, cc: +cc, driver };
-  } catch { return null; }
+    return { name, total_mib: +total, used_mib: +used, free_mib: total - used, cc: +cc, driver, shared: false };
+  } catch { /* no NVIDIA driver */ }
+  return other.gpu;
 }
 
 /** Streams a URL to a file. Resumes from `<dest>.part` after an interruption; onBytes gets each chunk's size.

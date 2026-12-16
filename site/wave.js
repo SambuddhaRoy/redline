@@ -1,6 +1,7 @@
 // The wave: a flowing mass of light drawn in monospace characters, green at its crest and red underneath.
 // Three passes. stir: a small texture that remembers where the pointer and the scroll pushed. field: one texel per
-// character cell, brightness and heat. glyph: picks and tints a character per cell.
+// character cell, brightness and heat, eased over time so characters don't flip back and forth. glyph: picks and tints
+// a character per cell. The website and the desktop app both use this file.
 const RAMP = ' .:/+%$#@', SW = 80, SH = 48;
 
 const VERT = `#version 300 es
@@ -20,7 +21,7 @@ void main(){
 }`;
 
 const FIELD = `#version 300 es
-precision highp float;uniform sampler2D stir;uniform vec2 cells;uniform float t,aspect,rev,rise;
+precision highp float;uniform sampler2D stir,prev;uniform vec2 cells;uniform float t,flow,aspect,rev,rise,ease;
 uniform vec4 shape,text[8];uniform float dim,hush;out vec4 o;      // shape: centre x, crest y, width, height
 float h(vec2 p){p=fract(p*vec2(123.34,456.21));p+=dot(p,p+45.32);return fract(p.x*p.y);}
 float n(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);
@@ -38,18 +39,20 @@ void main(){
   float x=(uv.x-shape.x+w.x*.22)/shape.z;
   float body=exp(-x*x*1.5),arm=.3*exp(-pow((uv.x-shape.x+.66)/.2,2.));
   float edge=smoothstep(-.015,.16,d),foot=1.-smoothstep(.55,1.3,d+w.x*.5);
-  // speed pulls the texture into streaks along the scroll
-  float grain=fbm(vec2(p.x*(3.+rev*9.),p.y*(3.-rev*2.2)+t*(.12+rev*.9))+w*1.4);
-  float b=(body*foot+arm*(1.-smoothstep(.1,.75,d)))*edge*(.5+.85*grain)*(1.+rev*.45);
+  // speed must never scale a coordinate: the noise would jump to another place each time the speed changed. It only
+  // moves the flow along faster
+  float grain=fbm(vec2(p.x*3.,p.y*3.+flow)+w*1.4);
+  float b=(body*foot+arm*(1.-smoothstep(.1,.75,d)))*edge*(.5+.85*grain);
   // it parts around text: each rect is left, bottom, right, top
   for(int i=0;i<8;i++){vec4 r=text[i];vec2 q=gl_FragCoord.xy/cells,
     s=smoothstep(r.xy-vec2(.05/aspect,.05),r.xy,q)*(1.-smoothstep(r.zw,r.zw+vec2(.05/aspect,.05),q));b*=1.-hush*s.x*s.y;}
-  float heat=d*.98+(grain-.5)*.22+rev*.55;
-  o=vec4(clamp(b*dim,0.,1.),clamp(heat,0.,1.),0,1);
+  float heat=d*.98+(grain-.5)*.22+rev*.22;
+  vec2 now=clamp(vec2(b*dim,heat),0.,1.);
+  o=vec4(mix(texelFetch(prev,ivec2(gl_FragCoord.xy),0).xy,now,ease),0,1);
 }`;
 
 const GLYPH = `#version 300 es
-precision highp float;uniform sampler2D field,atlas;uniform ivec2 cell;uniform float count;out vec4 o;
+precision highp float;uniform sampler2D field,atlas;uniform ivec2 cell;uniform float count,ink;uniform vec3 bg;out vec4 o;
 vec3 ramp(float h){
   vec3 a=vec3(.46,.86,.25),b=vec3(.80,.88,.24),c=vec3(.98,.64,.18),d=vec3(1.,.23,.12),e=vec3(.62,.07,.06);
   return h<.28?mix(a,b,h/.28):h<.5?mix(b,c,(h-.28)/.22):h<.68?mix(c,d,(h-.5)/.18):mix(d,e,(h-.68)/.32);
@@ -58,15 +61,16 @@ void main(){
   ivec2 px=ivec2(gl_FragCoord.xy),id=px/cell,in_=px-id*cell;
   vec2 f=texelFetch(field,id,0).xy;
   float g=floor(pow(f.x,.62)*(count-.01));
-  float ink=texelFetch(atlas,ivec2(int(g)*cell.x+in_.x,in_.y),0).r;
-  o=vec4(vec3(.043)+ramp(f.y)*ink*min(1.,f.x*1.05+.05),1);
+  float a=texelFetch(atlas,ivec2(int(g)*cell.x+in_.x,in_.y),0).r*min(1.,f.x*1.05+.05)*ink;
+  o=vec4(mix(bg,ramp(f.y)*(bg.r>.5?.8:1.),a),1);
 }`;
 
-/** Returns { shape(x, crest, width, height, dim), rev(-1..1), avoid(rects) } or null without WebGL2. */
-export function startWave(canvas, { still = false } = {}) {
+/** Returns { shape(x, crest, width, height, dim), rev(-1..1), avoid(rects), paint(bg, ink) } or null without WebGL2.
+ *  fps caps the frame rate (0: every frame); bg and ink: the background's grey and how strong the characters are. */
+export function startWave(canvas, { still = false, fps = 0, bg = .043, ink = 1 } = {}) {
   const gl = canvas.getContext('webgl2', { alpha: false, antialias: false, depth: false });
   if (!gl || !gl.getExtension('EXT_color_buffer_float')) return null;
-  let P, A, B, field, atlas, cw, ch, cols, rows, raf = 0, last = 0, t = 20, rise = still ? 1 : 0;
+  let P, A, B, field, back, atlas, cw, ch, cols, rows, raf = 0, last = 0, t = 20, flow = 0, fresh = true, rise = still ? 1 : 0;
   const now = [.74, .84, .32, .78, 1], to = [...now], ptr = [.5, .5], vel = [0, 0];
   const text = new Float32Array(32);
   let rev = 0, revTo = 0;
@@ -96,8 +100,9 @@ export function startWave(canvas, { still = false } = {}) {
     cw = Math.round((small ? 8 : 10) * dpr); ch = Math.round((small ? 12 : 15) * dpr);
     canvas.width = Math.ceil(canvas.clientWidth * dpr); canvas.height = Math.ceil(canvas.clientHeight * dpr); // without the scrollbar
     cols = Math.ceil(canvas.width / cw); rows = Math.ceil(canvas.height / ch);
-    if (field) { gl.deleteTexture(field.x); gl.deleteFramebuffer(field.f); gl.deleteTexture(atlas); }
-    field = tex(cols, rows, gl.RGBA8, gl.UNSIGNED_BYTE, gl.NEAREST);
+    if (field) { for (const f of [field, back]) { gl.deleteTexture(f.x); gl.deleteFramebuffer(f.f); } gl.deleteTexture(atlas); }
+    [field, back] = [0, 1].map(() => tex(cols, rows, gl.RGBA16F, gl.HALF_FLOAT, gl.NEAREST));
+    fresh = true; // nothing to ease from
     // glyphs are drawn at the exact cell size, so they stay sharp at any pixel ratio
     const c = document.createElement('canvas'), g = c.getContext('2d');
     c.width = cw * RAMP.length; c.height = ch;
@@ -122,32 +127,36 @@ export function startWave(canvas, { still = false } = {}) {
   const pass = (p, target, w, h) => { gl.useProgram(p.p); gl.bindFramebuffer(gl.FRAMEBUFFER, target); gl.viewport(0, 0, w, h); };
   function draw(dt) {
     const aspect = innerWidth / innerHeight;
-    t += dt * (.75 + Math.abs(rev) * 3);
+    t += dt * (.75 + Math.abs(rev) * .9);
+    flow += dt * (.12 + Math.abs(rev) * .35);
     rise += (1 - rise) * Math.min(1, dt * 2.2);
-    rev += (revTo - rev) * Math.min(1, dt * (Math.abs(revTo) > Math.abs(rev) ? 10 : 2.6)); // revs up fast, winds down slowly
+    rev += (revTo - rev) * Math.min(1, dt * (Math.abs(revTo) > Math.abs(rev) ? 4 : 1.8)); // revs up, winds down slowly
     for (let i = 0; i < 5; i++) now[i] += (to[i] - now[i]) * Math.min(1, dt * 3.5);
     let p = P.stir;
     pass(p, B.f, SW, SH); bind(0, A.x);
     gl.uniform1i(p.prev, 0); gl.uniform2fv(p.ptr, ptr); gl.uniform2fv(p.vel, vel); gl.uniform1f(p.aspect, aspect);
-    gl.uniform1f(p.push, rev * .5); gl.uniform1f(p.dt, dt);
+    gl.uniform1f(p.push, rev * .3); gl.uniform1f(p.dt, dt);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     [A, B] = [B, A]; vel[0] *= Math.exp(-dt * 9); vel[1] *= Math.exp(-dt * 9);
     p = P.field;
-    pass(p, field.f, cols, rows); bind(0, A.x);
+    pass(p, back.f, cols, rows); bind(0, A.x); bind(1, field.x);
+    gl.uniform1i(p.prev, 1); gl.uniform1f(p.ease, fresh ? 1 : 1 - Math.exp(-dt * 9)); gl.uniform1f(p.flow, flow);
     gl.uniform1i(p.stir, 0); gl.uniform2f(p.cells, cols, rows); gl.uniform1f(p.t, t); gl.uniform1f(p.aspect, aspect);
     gl.uniform1f(p.rev, Math.abs(rev)); gl.uniform1f(p.rise, rise); gl.uniform4f(p.shape, ...now.slice(0, 4)); gl.uniform1f(p.dim, now[4]);
     gl.uniform4fv(p.text, text); gl.uniform1f(p.hush, .86);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
+    [field, back] = [back, field]; fresh = false;
     p = P.glyph;
     pass(p, null, canvas.width, canvas.height); bind(0, field.x); bind(1, atlas);
     gl.uniform1i(p.field, 0); gl.uniform1i(p.atlas, 1); gl.uniform2i(p.cell, cw, ch); gl.uniform1f(p.count, RAMP.length);
+    gl.uniform3f(p.bg, bg, bg, bg); gl.uniform1f(p.ink, ink);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
-  const loop = (at) => { raf = requestAnimationFrame(loop); const dt = Math.min((at - last) / 1000, .05); last = at; draw(dt); };
+  const loop = (at) => { raf = requestAnimationFrame(loop); if (fps && at - last < 1000 / fps - 4) return; const dt = Math.min((at - last) / 1000, fps ? .2 : .05); last = at; draw(dt); };
   const go = () => {
     cancelAnimationFrame(raf); raf = 0;
     if (gl.isContextLost() || document.hidden) return;
-    if (still) { now.splice(0, 5, ...to); draw(0); } else { last = performance.now(); raf = requestAnimationFrame(loop); }
+    if (still) { now.splice(0, 5, ...to); fresh = true; draw(0); } else { last = performance.now(); raf = requestAnimationFrame(loop); }
   };
 
   init();
@@ -166,6 +175,7 @@ export function startWave(canvas, { still = false } = {}) {
   return {
     shape(...s) { if (s.some((v, i) => v !== to[i])) { to.splice(0, 5, ...s); if (still) go(); } },
     rev(v) { revTo = v; },
+    paint(grey, strength) { bg = grey; ink = strength; if (still) go(); },
     /** DOMRects to keep clear. */
     avoid(rects) { text.fill(-1); rects.slice(0, 8).forEach((r, i) => text.set([r.left / canvas.clientWidth, 1 - r.bottom / innerHeight, r.right / canvas.clientWidth, 1 - r.top / innerHeight], i * 4)); },
   };

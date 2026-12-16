@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Benchmarks: Redline</title>
+<meta name="description" content="How fast Redline runs each model, next to stock llama.cpp. Measured on one PC with an RTX 5070 Ti. Your results will vary with your hardware.">
+<meta name="theme-color" content="#0b0b0b">
+<meta property="og:title" content="Redline benchmarks">
+<meta property="og:description" content="How fast Redline runs each model, next to stock llama.cpp. Measured on one PC with an RTX 5070 Ti. Your results will vary with your hardware.">
+<meta property="og:type" content="website">
+<meta property="og:image" content="og.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/inter.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="styles.css">
+<script>document.documentElement.classList.add('js')</script>
+</head>
+<body>
+<canvas id="wave" aria-hidden="true"></canvas>
+<svg id="filters" aria-hidden="true" width="0" height="0">
+  <filter id="smear" x="-5%" y="-60%" width="110%" height="220%"><feGaussianBlur stdDeviation="0 0"/></filter>
+</svg>
+
+<header id="bar">
+  <a href="index.html" class="mark">Redline</a>
+  <nav aria-label="Main">
+    <a href="index.html#models" class="far">Models</a>
+    <a href="index.html#agents" class="far">Agents</a>
+    <a href="index.html#phone" class="far">Phone</a>
+    <a href="benchmarks.html" aria-current="page">Benchmarks</a>
+    <a href="https://github.com/SambuddhaRoy/redline" class="git"><svg viewBox="0 0 16 16" width="17" height="17" aria-hidden="true"><path fill="currentColor" d="M8 0a8 8 0 0 0-2.53 15.59c.4.07.55-.17.55-.38v-1.34c-2.23.48-2.7-1.07-2.7-1.07-.36-.93-.89-1.17-.89-1.17-.73-.5.05-.49.05-.49.8.06 1.23.83 1.23.83.71 1.22 1.87.87 2.33.66.07-.52.28-.87.5-1.07-1.77-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.6 7.6 0 0 1 4 0c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48v2.19c0 .21.15.46.55.38A8 8 0 0 0 8 0"/></svg><span>GitHub</span></a>
+    <a href="download.html" class="go">Download</a>
+  </nav>
+</header>
+
+<main>
+  <section class="sub" data-wave=".8,.5,.4,.8,.6">
+    <h1 class="smear"><span data-in>Benchmarks</span></h1>
+    <p data-in data-wait="120" class="lead">All of it measured on one PC. Your results will vary with your hardware.</p>
+    <dl class="spec" data-in data-wait="200">
+      <div><dt>Graphics card</dt><dd>NVIDIA GeForce RTX 5070 Ti, 16 GB</dd></div>
+      <div><dt>Processor</dt><dd>AMD Ryzen 7 9700X, 8 cores</dd></div>
+      <div><dt>Memory</dt><dd>32 GB DDR5-5600, one stick</dd></div>
+      <div><dt>System</dt><dd>Windows 11, NVIDIA driver 621.01</dd></div>
+      <div><dt>Engines</dt><dd>llama.cpp b13267, TensorRT-LLM 1.3.0</dd></div>
+      <div><dt>Test</dt><dd>Prompts of 13,000 to 17,000 tokens, 600 tokens written. The median of at least three runs</dd></div>
+    </dl>
+    <div class="vary">
+      <p data-in class="quiet">A card with less memory pushes more of a model into system memory. Nothing slows a model down more.</p>
+      <p data-in data-wait="60" class="quiet">Two sticks of memory have twice the bandwidth of our one. The 25B and 35B models depend on it.</p>
+      <p data-in data-wait="120" class="quiet">A longer context takes card memory too. The app shows the speed on your PC at each context you've used.</p>
+    </div>
+  </section>
+
+  <section id="stock" data-wave=".12,.5,.36,.7,.34">
+    <h2 class="smear" data-words>Against stock llama.cpp.</h2>
+    <p data-in class="lead">Same build, same file, 64K context. Stock is llama-server with its default settings.</p>
+    <div class="bars" id="bars"></div>
+    <p data-in class="quiet wide">Ornith gains the most because the model can draft its own next tokens, and stock settings leave that off. It reads 3% slower for it.</p>
+  </section>
+
+  <section id="llama" data-wave=".9,.5,.34,.7,.32">
+    <h2 class="smear" data-words>Every pick on llama.cpp.</h2>
+    <div class="sheet" id="sheet-llama" data-in></div>
+    <p data-in class="quiet wide">Read and written are tokens a second. Coding is how many of six small jobs the model finished through OpenCode, with seven minutes for each: fix a bug until the test passes, add a flag, add key expiry to a two-file store, each one twice. Six runs separate models that finish work from models that don't, and little more.</p>
+  </section>
+
+  <section id="trt" data-wave=".1,.6,.34,.7,.32">
+    <h2 class="smear" data-words>Every pick on TensorRT.</h2>
+    <div class="sheet" id="sheet-trt" data-in></div>
+    <p data-in class="quiet wide">TensorRT needs an NVIDIA RTX card, and the 9B needs an RTX 50. A model takes 70 to 95 seconds to load. For coding, take the 9B.</p>
+  </section>
+
+  <section id="nocard" data-wave=".8,.6,.36,.7,.34">
+    <h2 class="smear" data-words>Without a graphics card.</h2>
+    <p data-in class="lead">The 2B runs on the processor alone. That's fine for questions and slow for agents, whose first prompt takes about a minute to read.</p>
+    <div class="sheet" id="sheet-cpu" data-in></div>
+    <p data-in class="quiet wide">LFM3 1.7B Q8 on the same PC with the RTX card left out, 2,048-token prompt. These built-in graphics have two cores. Laptop ones usually have more.</p>
+  </section>
+
+  <section class="last" data-wave=".62,.95,.5,1,1">
+    <a class="huge smear" href="download.html"><span data-in data-far="700">Try yours</span></a>
+    <p data-in data-wait="120">The app shows your own speed after every answer.</p>
+  </section>
+</main>
+
+<footer>
+  <div><b>Redline</b><a href="index.html#models">Models</a><a href="index.html#agents">Agents</a><a href="index.html#phone">Phone</a><a href="benchmarks.html">Benchmarks</a></div>
+  <div><b>Get it</b><a href="download.html">Windows</a><a href="download.html">Android</a><a href="https://github.com/SambuddhaRoy/redline/releases">All releases</a></div>
+  <div><b>Help</b><a href="https://github.com/SambuddhaRoy/redline#readme">Documentation</a><a href="https://github.com/SambuddhaRoy/redline/issues">Report a bug</a><a href="https://github.com/SambuddhaRoy/redline">GitHub</a></div>
+  <p>© 2026 Sam Roy. All rights reserved.</p>
+</footer>
+<script type="module" src="bench.js" onerror="document.documentElement.classList.remove('js')"></script>
+</body>
+</html>

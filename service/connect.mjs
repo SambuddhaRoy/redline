@@ -66,6 +66,8 @@ export const sync = () => (waiting ??= locked(async () => {
 
 /** For callers that don't wait: after a download, a deletion or a settings change. */
 export const resync = () => { sync().catch((e) => console.log(`  connect: ${e.message}`)); };
+/** After installing an agent: look again now. */
+export const rescan = () => { looked = 0; resync(); };
 
 export async function status() {
   await detect();

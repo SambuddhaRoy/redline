@@ -1,37 +1,65 @@
-// Runs one model at a time: llama-server with Redline's tuned flags (and installs its official Windows CUDA build), or
+// Runs one model at a time: llama-server with Redline's tuned flags (and installs its official Windows build: CUDA for
+// NVIDIA, Vulkan for everything else, which also runs on the processor alone), or
 // trtllm-serve in WSL (trt.mjs) for the models whose library entry says engine 'trt'.
-import { execFileSync, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { freemem } from 'node:os';
 import { join } from 'node:path';
 import { entryFor, trtNeeds } from './catalog.mjs';
-import { ENGINE_PORT, GiB, LLAMA, LOGS, fetchTo, gpu, modelSettings } from './config.mjs';
+import { ENGINE_PORT, GiB, LLAMA, LOGS, fetchTo, gpu, modelSettings, other } from './config.mjs';
 import { library } from './hub.mjs';
 import * as trt from './trt.mjs';
 
 export const engine = { state: 'stopped', model: null, context: null, error: null, since: Date.now(), last_request: null };
-export const llama = { tag: null, installing: false, progress: 0, error: null };
+export const llama = { tag: null, kind: null, installing: false, progress: 0, error: null };
 const log = []; // last lines of the engine's output, for errors
 export const inflight = new Set(); // requests the engine is answering. WSL keeps their sockets open after the engine is gone
 let proc = null, pending = null, turn = 0; // turn: goes up when the user unloads, which drops loads that haven't started
 let queue = trt.trt.installed ? trt.stop() : Promise.resolve(); // an update or a crash leaves TensorRT running in Linux, on our port
 
 const CURRENT = join(LLAMA, 'current.txt');
-if (existsSync(CURRENT)) llama.tag = readFileSync(CURRENT, 'utf8').trim();
+const VULKAN = '-vulkan'; // marks that build's folder
+const use = (dir) => Object.assign(llama, { tag: dir, kind: dir.endsWith(VULKAN) ? 'vulkan' : 'cuda' });
+if (existsSync(CURRENT)) use(readFileSync(CURRENT, 'utf8').trim());
 const server = () => llama.tag && join(LLAMA, llama.tag, 'llama-server.exe');
+/** CUDA 13 needs a GTX 16, an RTX or newer, and driver 580. Older NVIDIA cards run on Vulkan. */
+const cuda = () => { const g = gpu(); return !!g && g.cc >= 7.5 && parseInt(g.driver) >= 580; };
 
-/** Latest ggml-org release that has the Windows CUDA 13 build, plus the CUDA runtime DLLs it needs. */
+/** Which card the Vulkan build would use, and whether its memory is really its own. */
+async function findCard() {
+  if (llama.kind !== 'vulkan') return;
+  const run = (cmd, args) => new Promise((ok) => execFile(cmd, args, { windowsHide: true, timeout: 20_000 }, (e, out) => ok(out ?? '')));
+  const cards = [...(await run(server(), ['--list-devices'])).matchAll(/^\s*Vulkan\d+: (.+) \((\d+) MiB, (\d+) MiB free\)/gm)]
+    .map(([, name, total, free]) => ({ name, total_mib: +total, used_mib: null, free_mib: +free, cc: 0, driver: null, shared: false }));
+  if (!cards.length) return (other.gpu = null);
+  // Vulkan counts half the PC's memory as a built-in card's own. The driver's registry entry has the real amount.
+  const reg = await run('reg', ['query', 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}', '/s']);
+  const own = Object.fromEntries(reg.split(/\r?\n(?=HKEY)/).flatMap((k) => {
+    const name = k.match(/DriverDesc\s+REG_SZ\s+(.+)/)?.[1].trim(), bytes = k.match(/HardwareInformation\.qwMemorySize\s+REG_QWORD\s+(0x[\da-f]+)/i)?.[1];
+    return name ? [[name, Number(bytes ?? 0) / 2 ** 20]] : [];
+  }));
+  for (const c of cards) c.shared = c.name in own && own[c.name] < c.total_mib / 2;
+  other.gpu = cards.sort((a, b) => a.shared - b.shared || b.total_mib - a.total_mib)[0];
+}
+
+/** At start: the engine if it's missing or the PC got an NVIDIA card since, and a look at the card. */
+export const prepare = () => (!llama.tag || (llama.kind === 'vulkan' && cuda()) ? installLlama() : findCard());
+
+/** The newest ggml-org release that has the build this PC needs. CUDA comes with a second zip, its runtime DLLs. */
 export async function installLlama() {
   if (llama.installing) return;
   Object.assign(llama, { installing: true, progress: 0, error: null });
   try {
     const rels = await (await fetch('https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=10', { headers: { 'User-Agent': 'redline' } })).json();
-    const rel = rels.find((r) => r.assets.some((a) => /^llama-b\d+-bin-win-cuda-13[\d.]*-x64\.zip$/.test(a.name)));
-    if (!rel) throw new Error("No Windows CUDA 13 build in llama.cpp's recent releases.");
-    const assets = rel.assets.filter((a) => /^(llama-b\d+|cudart-llama)-bin-win-cuda-13[\d.]*-x64\.zip$/.test(a.name));
+    if (!Array.isArray(rels)) throw new Error(`GitHub didn't list llama.cpp's releases: ${rels.message}`);
+    const kind = cuda() ? 'cuda-13[\\d.]*' : 'vulkan';
+    const rel = rels.find((r) => r.assets.some((a) => RegExp(`^llama-b\\d+-bin-win-${kind}-x64\\.zip$`).test(a.name)));
+    if (!rel) throw new Error("llama.cpp's recent releases have no build for this PC.");
+    const assets = rel.assets.filter((a) => RegExp(`^(llama-b\\d+|cudart-llama)-bin-win-${kind}-x64\\.zip$`).test(a.name));
+    const name = rel.tag_name + (kind === 'vulkan' ? VULKAN : '');
     const total = assets.reduce((n, a) => n + a.size, 0);
     let got = 0;
-    const dir = join(LLAMA, rel.tag_name);
+    const dir = join(LLAMA, name);
     mkdirSync(dir, { recursive: true });
     for (const a of assets) {
       const zip = join(LLAMA, a.name);
@@ -41,10 +69,11 @@ export async function installLlama() {
       rmSync(zip);
     }
     if (!existsSync(join(dir, 'llama-server.exe'))) throw new Error(`llama-server.exe isn't in ${rel.tag_name}'s zip.`);
-    writeFileSync(CURRENT, rel.tag_name);
+    writeFileSync(CURRENT, name);
     const old = llama.tag;
-    llama.tag = rel.tag_name;
-    if (old && old !== rel.tag_name && !proc) rmSync(join(LLAMA, old), { recursive: true, force: true });
+    use(name);
+    if (old && old !== name && !proc) rmSync(join(LLAMA, old), { recursive: true, force: true });
+    await findCard();
   } catch (e) {
     llama.error = e.message;
   } finally {
@@ -70,7 +99,7 @@ function flags(m, s, g) {
   // A model's own MTP head pays even with experts in RAM: Qwen4 decode 85 -> 92.5 tok/s at 2 drafts (3: 90), for a
   // quarter of its prefill, which agent turns mostly skip thanks to the prompt cache. A separate drafter only when the
   // whole model is on the GPU: with experts in RAM, verifying drafts drags more of them across (Inkling: 24 vs 31).
-  const onGpu = g && m.bytes + 3 * GiB < g.free_mib * 2 ** 20;
+  const onGpu = g && !g.shared && m.bytes + 3 * GiB < g.free_mib * 2 ** 20;
   if (s.spec && (m.spec === 'draft-mtp' || (m.draft && onGpu))) {
     a.push('--spec-type', m.spec, '--spec-draft-n-max', String(t.draft_n ?? 2), '--spec-draft-sampling', 'probabilistic'); // agents sample at T > 0
     if (m.spec !== 'draft-mtp') a.push('-md', join(m.dir, m.draft), '-ngld', 'all', '-ctkd', 'q8_0', '-ctvd', 'q8_0');

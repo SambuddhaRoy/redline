@@ -27,7 +27,7 @@ export const toWsl = (p) => p.replace(/^([A-Za-z]):/, (_, d) => `/mnt/${d.toLowe
 /** null when this PC can run it, else one sentence saying what's missing. */
 export async function blocker() {
   const g = gpu();
-  if (!g) return 'It needs an NVIDIA graphics card.';
+  if (!g?.cc) return 'It needs an NVIDIA RTX graphics card.';
   if (g.cc < 8.6) return 'It needs an RTX 30-series card or newer.';
   if (parseInt(g.driver) < 615) return `It needs NVIDIA driver 615 or newer. This PC has ${g.driver}.`;
   let version;

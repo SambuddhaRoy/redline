@@ -3,11 +3,11 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Redline: run coding agents on your own graphics card</title>
-<meta name="description" content="A Windows app that runs open models on your NVIDIA RTX card, tuned to be fast, and connects them to the coding agents you already use.">
+<title>Redline: run coding agents on your own PC</title>
+<meta name="description" content="A Windows app that runs open models on your own PC, tuned to be fast, and connects them to the coding agents you already use.">
 <meta name="theme-color" content="#0b0b0b">
 <meta property="og:title" content="Redline. Fast.... really Fast">
-<meta property="og:description" content="Run coding agents on your own graphics card, faster. A Windows app for NVIDIA RTX cards.">
+<meta property="og:description" content="A Windows app that runs open models on your own PC, tuned to be fast, and connects them to the coding agents you already use.">
 <meta property="og:type" content="website">
 <meta property="og:image" content="og.png">
 <meta name="twitter:card" content="summary_large_image">
@@ -22,14 +22,15 @@
   <filter id="smear" x="-5%" y="-60%" width="110%" height="220%"><feGaussianBlur stdDeviation="0 0"/></filter>
 </svg>
 
-<header>
+<header id="bar">
   <a href="#top" class="mark">Redline</a>
-  <nav aria-label="Sections">
-    <a href="#speed">Speed</a>
-    <a href="#models">Models</a>
-    <a href="#agents">Agents</a>
-    <a href="#phone">Phone</a>
-    <a href="https://github.com/SambuddhaRoy/redline/releases/latest" class="go">Download</a>
+  <nav aria-label="Main">
+    <a href="#models" class="far">Models</a>
+    <a href="#agents" class="far">Agents</a>
+    <a href="#phone" class="far">Phone</a>
+    <a href="benchmarks.html">Benchmarks</a>
+    <a href="https://github.com/SambuddhaRoy/redline" class="git"><svg viewBox="0 0 16 16" width="17" height="17" aria-hidden="true"><path fill="currentColor" d="M8 0a8 8 0 0 0-2.53 15.59c.4.07.55-.17.55-.38v-1.34c-2.23.48-2.7-1.07-2.7-1.07-.36-.93-.89-1.17-.89-1.17-.73-.5.05-.49.05-.49.8.06 1.23.83 1.23.83.71 1.22 1.87.87 2.33.66.07-.52.28-.87.5-1.07-1.77-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.6 7.6 0 0 1 4 0c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48v2.19c0 .21.15.46.55.38A8 8 0 0 0 8 0"/></svg><span>GitHub</span></a>
+    <a href="download.html" class="go">Download</a>
   </nav>
 </header>
 
@@ -38,15 +39,15 @@
     <h1 class="smear"><span data-in>Redline</span></h1>
     <p class="tag"><span class="sr">Fast.... really Fast</span><span aria-hidden="true" data-in data-wait="180" data-far="520">Fast....<span class="held"> <i>really</i><b>really</b></span> Fast</span></p>
     <div class="start">
-      <p data-in data-wait="380">Run coding agents on your own graphics card, faster.</p>
-      <p data-in data-wait="460"><a href="https://github.com/SambuddhaRoy/redline/releases/latest" class="bar">Download for Windows</a></p>
-      <p data-in data-wait="520" class="quiet">Windows 11 and an NVIDIA RTX card</p>
+      <p data-in data-wait="380">Run coding agents on your own PC.</p>
+      <p data-in data-wait="460"><a href="download.html" class="bar">Download</a></p>
+      <p data-in data-wait="520" class="quiet">Free for personal use. No account, no API key.</p>
     </div>
   </section>
 
   <section id="speed" data-wave=".5,.3,.95,.6,.34">
     <h2 class="smear" data-words>Race it against stock llama.cpp.</h2>
-    <p data-in class="lead">Both sides write the same code at the speed we measured on the same PC, with the same model file. What differs is how Redline sets the engine up.</p>
+    <p data-in class="lead">Same PC, same model file. Only the settings differ. Both sides type at the speed we measured.</p>
     <div class="pick" id="race-pick" role="group" aria-label="Model to race"></div>
     <div class="lanes" id="lanes">
       <div class="lane" data-in>
@@ -61,14 +62,15 @@
       </div>
     </div>
     <p class="under"><button id="again" class="link" type="button">Race again</button> <span id="reads" class="quiet"></span></p>
+    <p data-in class="quiet wide">Measured on an RTX 5070 Ti 16 GB, a Ryzen 7 9700X and 32 GB of DDR5-5600. Your results will vary with your hardware. <a href="benchmarks.html">See every benchmark</a></p>
   </section>
 
   <section id="bigger" data-wave=".9,.72,.3,.6,.42">
-    <h2 class="smear" data-words>A 26.8 GB model on a 16 GB card.</h2>
+    <h2 class="smear" data-words>26.8 GB model. 16 GB card.</h2>
     <div class="scale" id="scale" aria-hidden="true"></div>
     <div class="two">
-      <p data-in class="lead">That's Qwen4 35B-A3B, drawn to scale. Redline fills the card, keeps the rest in system memory, and still writes 91.5 tokens a second.</p>
-      <p data-in data-wait="80" class="quiet">It works because the model uses only a few of its experts for each token. Redline puts the busy layers on the card and tunes the rest for your processor. Needs 32 GB of system memory.</p>
+      <p data-in class="lead">Qwen4 35B-A3B, drawn to scale. The card takes what fits and system memory holds the rest. It still writes 84.7 tokens a second.</p>
+      <p data-in data-wait="80" class="quiet">Only a few of its experts work on each token, so Redline keeps the busy layers on the card. Measured on the PC above, with 32 GB of system memory.</p>
     </div>
   </section>
 
@@ -77,45 +79,40 @@
     <p data-in class="lead" id="engine-says"></p>
     <div class="pick" id="engine-pick" role="group" aria-label="Engine"></div>
     <div class="picks" id="picks" role="table" aria-label="Recommended models"></div>
-    <p data-in class="quiet wide">Tokens a second on an RTX 5070 Ti 16 GB, with prompts of 13,000 to 17,000 tokens. Or search Hugging Face in the app and run any other GGUF model.</p>
+    <p data-in class="quiet wide">Tokens a second on an RTX 5070 Ti 16 GB. Yours will differ. Want another model? Search Hugging Face in the app and run any GGUF.</p>
   </section>
 
   <section id="agents" data-wave=".82,.6,.36,.62,.4">
     <h2 class="smear" data-words>Your agents, already connected.</h2>
-    <p data-in class="lead">Redline finds the coding agents on your PC and adds its models to them. Open the one you use and pick a model. Claude Code and Codex start with a command that Redline gives you.</p>
+    <p data-in class="lead">Redline finds the coding agents on your PC and adds its models. Open yours and pick one.</p>
     <ul class="names smear" id="names"></ul>
-    <p data-in class="quiet">Anything else that speaks the OpenAI API can use <code id="endpoint">http://127.0.0.1:47800/v1</code> <button id="copy" class="link" type="button">Copy</button></p>
+    <p data-in class="quiet">Using something else? Point it at <code id="endpoint">http://127.0.0.1:47800/v1</code> <button id="copy" class="link" type="button">Copy</button></p>
   </section>
 
-  <section id="phone" class="phone" data-wave=".2,.62,.36,.66,.6">
-    <div class="device" data-in>
-      <div class="screen">
-        <p class="bar-top">cart <span>OpenCode</span></p>
-        <p class="me">The cart test fails. Find out why and fix it.</p>
-        <p class="did">Read cart.mjs</p>
-        <p class="did">Edited cart.mjs <em>+2</em> <del>-1</del></p>
-        <p>The coupon was subtracted as an amount, not a percentage. I want to run the test.</p>
-        <div class="ask" id="ask"><code>node test.mjs</code><div><button type="button" data-say="yes">Allow</button><button type="button" data-say="no">Reject</button></div></div>
-        <p class="did" id="ran" role="status"></p>
-      </div>
-    </div>
+  <section id="phone" class="phone" data-wave=".2,.62,.36,.66,.5">
     <div>
       <h2 class="smear" data-words>Leave the desk.</h2>
-      <p data-in class="lead">The Android app runs the agents on your PC from anywhere. Start a job, read the changes, approve a command.</p>
-      <p data-in data-wait="80" class="quiet">Your phone talks to your PC directly, at home or over your own Tailscale network. There's no Redline server in between. Try the buttons: this is an example session.</p>
-      <p data-in data-wait="140" class="quiet"><a href="https://github.com/SambuddhaRoy/redline/releases/latest/download/Redline-Android.apk">Get the Android app</a>, for Android 11 and newer.</p>
+      <p data-in class="lead">Start a job, read the diff, approve a command. The Android app runs the agents on your PC.</p>
+      <p data-in data-wait="80" class="quiet">Your phone talks to your PC directly: over Wi-Fi at home, over your own Tailscale network anywhere else. <a href="download.html">Get the app</a></p>
+    </div>
+    <div class="shots">
+      <img data-in src="shots/home.webp" width="540" height="1200" alt="The phone app's home screen: the loaded model, its speed, and the running sessions.">
+      <img data-in data-wait="90" src="shots/session.webp" width="540" height="1200" alt="A session in which the agent fixed a failing test, with the diff open.">
+      <img data-in data-wait="180" src="shots/ask.webp" width="540" height="1200" alt="The agent asks to run a command, with allow and reject buttons.">
     </div>
   </section>
 
   <section id="download" class="last" data-wave=".62,.95,.5,1,1">
-    <a class="huge smear" href="https://github.com/SambuddhaRoy/redline/releases/latest"><span data-in data-far="700">Download</span></a>
-    <p data-in data-wait="120">Windows 11, an NVIDIA RTX card, 16 GB of memory and <a href="https://nodejs.org">Node.js</a> 22 or newer. Free for personal use. It updates itself.</p>
+    <a class="huge smear" href="download.html"><span data-in data-far="700">Download</span></a>
+    <p data-in data-wait="120">For Windows 11, and Android 11 or newer.</p>
   </section>
 </main>
 
 <footer>
-  <a href="https://github.com/SambuddhaRoy/redline">GitHub</a>
-  <span>© 2026 Sam Roy. All rights reserved.</span>
+  <div><b>Redline</b><a href="#models">Models</a><a href="#agents">Agents</a><a href="#phone">Phone</a><a href="benchmarks.html">Benchmarks</a></div>
+  <div><b>Get it</b><a href="download.html">Windows</a><a href="download.html">Android</a><a href="https://github.com/SambuddhaRoy/redline/releases">All releases</a></div>
+  <div><b>Help</b><a href="https://github.com/SambuddhaRoy/redline#readme">Documentation</a><a href="https://github.com/SambuddhaRoy/redline/issues">Report a bug</a><a href="https://github.com/SambuddhaRoy/redline">GitHub</a></div>
+  <p>© 2026 Sam Roy. All rights reserved.</p>
 </footer>
 <script type="module" src="main.js" onerror="document.documentElement.classList.remove('js')"></script>
 </body>

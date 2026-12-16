@@ -1,5 +1,4 @@
-// Every number on the site comes from here. Measured on one PC: RTX 5070 Ti 16 GB, Ryzen 7 9700X, 31 GB RAM, Windows 11.
-export const release = 'https://github.com/SambuddhaRoy/redline/releases/latest';
+// Every number on the site comes from here. Measured on one PC: RTX 5070 Ti 16 GB, Ryzen 7 9700X, 32 GB RAM (one stick), Windows 11.
 // Tokens per second, 64K context, 13-17K-token prompts, 600 tokens out. stock: llama-server with default settings, same
 // build and file. read: prompt processing. write: generation.
 export const race = [
@@ -11,17 +10,32 @@ export const race = [
 // pick's own context. Inkling and Qwen4: llama-server with the settings Redline gives it, at 64K.
 export const picks = {
   llama: [
-    { size: '2B', name: 'LFM3 1.7B', note: 'Quick edits and simple tool calls', read: 26569, write: 277.9 },
-    { size: '4B', name: 'Spark X2.6 4B', note: 'Small, and finishes real coding tasks', read: 8746, write: 140.6 },
-    { size: '9B', name: 'Ornith 1.5 9B', note: 'The best all-round coder that fits on the card whole', read: 4736, write: 205.5 },
-    { size: '15B', name: 'MiniCPM5 15B', note: 'Uses a sixth of its weights per token', read: 7383, write: 265.4 },
-    { size: '25B', name: 'Inkling 2 Mini', note: 'Careful reasoning. Partly in system memory', read: 1304, write: 48.2 },
-    { size: '35B', name: 'Qwen4 35B-A3B', note: 'The strongest coder here. Partly in system memory', read: 1792, write: 84.7 },
+    { size: '2B', name: 'LFM3 1.7B', note: 'Quick edits and simple tool calls', read: 26569, write: 277.9, quant: 'Q8', context: '128K', passed: 5, minutes: 15 },
+    { size: '4B', name: 'Spark X2.6 4B', note: 'Small, and finishes real coding tasks', read: 8746, write: 140.6, quant: 'Q8', context: '128K', passed: 6, minutes: 4 },
+    { size: '9B', name: 'Ornith 1.5 9B', note: 'The best all-round coder that fits on the card whole', read: 4736, write: 205.5, quant: 'Q6_K', context: '64K', passed: 6, minutes: 3.5 },
+    { size: '15B', name: 'MiniCPM5 15B', note: 'Uses a sixth of its weights per token', read: 7383, write: 265.4, quant: 'Q4_K_M', context: '64K', passed: 6, minutes: 2 },
+    { size: '25B', name: 'Inkling 2 Mini', note: 'Careful reasoning. Partly in system memory', read: 1304, write: 48.2, quant: 'Q4_K_XL', context: '64K', passed: 6, minutes: 5.5 },
+    { size: '35B', name: 'Qwen4 35B-A3B', note: 'The strongest coder here. Partly in system memory', read: 1792, write: 84.7, quant: 'IQ3_XXS', context: '64K', passed: 6, minutes: 5 },
   ],
   trt: [
-    { size: '2B', name: 'Qwen3.5 2B', note: 'Quick questions and single tool calls', read: 20601, write: 171.4 },
-    { size: '4B', name: 'Qwen3.5 4B', note: 'Small coding tasks, on RTX 30 and newer', read: 9001, write: 81.2 },
-    { size: '9B', name: 'Ornith 1.5 9B', note: 'Finished every coding task. Needs an RTX 50', read: 6248, write: 119.5 },
+    { size: '2B', name: 'Qwen3.5 2B', note: 'Quick questions and single tool calls', read: 20601, write: 171.4, quant: 'BF16', context: '128K', passed: 1, minutes: 32 },
+    { size: '4B', name: 'Qwen3.5 4B', note: 'Small coding tasks, on RTX 30 and newer', read: 9001, write: 81.2, quant: 'BF16', context: '64K', passed: 4, minutes: 16 },
+    { size: '9B', name: 'Ornith 1.5 9B', note: 'Finished every coding task. Needs an RTX 50', read: 6248, write: 119.5, quant: 'NVFP4', context: '64K', passed: 6, minutes: 8 },
   ],
 };
 export const agents = ['OpenCode', 'Cline', 'Codex CLI', 'Claude Code', 'GitHub Copilot CLI', 'Goose', 'Hermes Agent', 'Kilo Code', 'Pi', 'Crush', 'Mistral Vibe'];
+
+// llama-bench, LFM3 1.7B Q8_0, 2,048-token prompt, 64 tokens out, llama.cpp b13361's Vulkan build
+export const noCard = [
+  { on: 'Ryzen 7 9700X, processor alone', read: 239, write: 16.5 },
+  { on: 'Its built-in Radeon graphics', read: 171, write: 11.9 },
+];
+// What each size runs well on, from the file sizes and contexts in service/catalog.mjs
+export const specs = [
+  { size: '2B', card: 'None needed. 4 GB makes it fast', ram: '8 GB', disk: '2 GB' },
+  { size: '4B', card: '8 GB', ram: '16 GB', disk: '5 GB' },
+  { size: '9B', card: '12 GB, or 8 GB for a smaller file', ram: '16 GB', disk: '8 GB' },
+  { size: '15B', card: '12 GB', ram: '16 GB', disk: '10 GB' },
+  { size: '25B', card: '12 GB', ram: '32 GB', disk: '18 GB' },
+  { size: '35B', card: '16 GB', ram: '32 GB', disk: '29 GB' },
+];

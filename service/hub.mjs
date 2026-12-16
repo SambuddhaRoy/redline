@@ -32,10 +32,11 @@ const shards = (file) => {
   return Array.from({ length: +m[2] }, (_, i) => file.replace(SHARD, `-${String(i + 1).padStart(5, '0')}-of-${m[2]}.gguf`));
 };
 
-/** Where a model of this size runs: all on the GPU, partly in system RAM (slower), or not at all. */
+/** Where a model of this size runs: all on the GPU, partly in system RAM (slower), all in system RAM when there's no
+ *  card with memory of its own (slow), or not at all. */
 export function fit(bytes, g) {
-  if (!g) return null;
   const need = bytes + 2.5 * GiB; // ponytail: 64K of q8 KV cache plus compute buffers, measured on Inkling and Qwen4
+  if (!g || g.shared) return need <= totalmem() * 0.7 ? 'ram' : 'too big';
   const vram = g.total_mib * 2 ** 20;
   return need <= vram ? 'gpu' : need <= vram + totalmem() * 0.7 ? 'partial' : 'too big';
 }
@@ -172,14 +173,14 @@ export async function download(repo, file, onDone = () => {}, g = null) {
 export function catalog(g) {
   const cc = g?.cc ?? 0;
   const have = new Set(library().map((m) => m.id));
-  const vram = g ? Math.round(g.total_mib / 1024) : 0;
+  const vram = g && !g.shared ? Math.round(g.total_mib / 1024) : 0;
   return CATALOG.map(({ files, trt, tune, draft, ...c }) => {
     if (c.engine === 'llama') {
       const f = files.find((x) => x.vram <= vram) ?? files.at(-1);
       return { ...c, id: modelId(f.file), file: f.file, quant: quantOf(f.file), bytes: f.bytes, context: f.context, fit: fit(f.bytes, g), downloaded: have.has(modelId(f.file)) };
     }
     const most = cc >= trt.cc ? trtContext({ ...c, trt }, g) : 0;
-    return { ...c, id: modelId(c.repo), file: null, context: Math.min(c.context, most), fit: most ? 'gpu' : cc < trt.cc ? `needs an RTX ${trt.cc >= 12 ? '50' : '40'}-series card` : 'too big', downloaded: have.has(modelId(c.repo)) };
+    return { ...c, id: modelId(c.repo), file: null, context: Math.min(c.context, most), fit: most ? 'gpu' : cc < trt.cc ? `needs an RTX ${trt.cc >= 12 ? '50' : '30'}-series card${trt.cc >= 12 ? '' : ' or newer'}` : 'too big', downloaded: have.has(modelId(c.repo)) };
   });
 }
 

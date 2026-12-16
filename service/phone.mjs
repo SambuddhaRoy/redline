@@ -16,6 +16,7 @@ import { createServer } from 'node:http';
 import { homedir, hostname, networkInterfaces } from 'node:os';
 import { basename, dirname, join, parse, resolve } from 'node:path';
 import { pipeline } from 'node:stream/promises';
+import { program } from './detect.mjs';
 
 const CONFIG = join(homedir(), '.redline-remote.json');
 const ABC = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; // no 0/O/1/I/L: it gets typed on a phone
@@ -58,7 +59,8 @@ const addresses = () => [
   ...(tailnet ? [tailnet] : []),
 ];
 
-const harnesses = Object.entries(cfg.harnesses).map(([id, h]) => ({ id, name: h.name, command: h.command, path: which(h.command[0]) }));
+// looked up each time: an agent can be installed while the service runs, on a PATH newer than the service's own
+const harnesses = () => Object.entries(cfg.harnesses).map(([id, h]) => ({ id, name: h.name, command: h.command, path: program(h.command[0]) ?? which(h.command[0]) }));
 
 function projects() {
   const home = homedir();
@@ -74,7 +76,7 @@ const agents = new Map();
 let nextId = 1;
 
 function startAgent(harnessId, cwd) {
-  const h = harnesses.find((x) => x.id === harnessId);
+  const h = harnesses().find((x) => x.id === harnessId);
   if (!h?.path) throw new Error(`${harnessId} isn't installed on this PC`);
   cwd = resolve(cwd);
   if (!existsSync(cwd)) throw new Error(`${cwd} doesn't exist`);
@@ -82,7 +84,7 @@ function startAgent(harnessId, cwd) {
   save();
   // .cmd/.bat shims (npx) need a shell on Windows; real executables don't
   const shell = process.platform === 'win32' && /\.(cmd|bat)$/i.test(h.path);
-  const proc = spawn(shell ? h.command[0] : h.path, h.command.slice(1), { cwd, shell, windowsHide: true });
+  const proc = spawn(shell ? `"${h.path}"` : h.path, h.command.slice(1), { cwd, shell, windowsHide: true });
   const a = { id: String(nextId++), harness: h.id, name: h.name, cwd, started: Date.now(), proc, log: [], subs: new Set(), stderr: [], exited: null };
   const push = (dir, msg) => {
     const e = { n: a.log.length, dir, msg };
@@ -148,7 +150,7 @@ const server = createServer(async (req, res) => {
     if (parts[1] === 'hello') {
       return json(res, 200, {
         host: hostname(), home: homedir(), addresses: addresses(),
-        harnesses: harnesses.map(({ command, ...h }) => ({ ...h, available: !!h.path })),
+        harnesses: harnesses().map(({ command, ...h }) => ({ ...h, available: !!h.path })),
         recent: cfg.recent.filter((p) => existsSync(p)), projects: projects(),
       });
     }
@@ -225,7 +227,7 @@ const server = createServer(async (req, res) => {
   }
 });
 
-export const phoneInfo = () => ({ code: cfg.code, port: cfg.port, addresses: addresses(), harnesses: harnesses.map((h) => ({ name: h.name, installed: !!h.path })) });
+export const phoneInfo = () => ({ code: cfg.code, port: cfg.port, addresses: addresses(), harnesses: harnesses().map((h) => ({ name: h.name, installed: !!h.path })) });
 
 /** Opens the bridge. status() gives the engine state and last speed for the phone's readout. */
 export function startPhone(status) {

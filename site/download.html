@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Download Redline for Windows and Android</title>
+<meta name="description" content="Redline for Windows 11 and the Android remote. Recommended specs for every size of model.">
+<meta name="theme-color" content="#0b0b0b">
+<meta property="og:title" content="Download Redline">
+<meta property="og:description" content="Redline for Windows 11 and the Android remote. Recommended specs for every size of model.">
+<meta property="og:type" content="website">
+<meta property="og:image" content="og.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/inter.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="styles.css">
+<script>document.documentElement.classList.add('js')</script>
+</head>
+<body>
+<canvas id="wave" aria-hidden="true"></canvas>
+<svg id="filters" aria-hidden="true" width="0" height="0">
+  <filter id="smear" x="-5%" y="-60%" width="110%" height="220%"><feGaussianBlur stdDeviation="0 0"/></filter>
+</svg>
+
+<header id="bar">
+  <a href="index.html" class="mark">Redline</a>
+  <nav aria-label="Main">
+    <a href="index.html#models" class="far">Models</a>
+    <a href="index.html#agents" class="far">Agents</a>
+    <a href="index.html#phone" class="far">Phone</a>
+    <a href="benchmarks.html">Benchmarks</a>
+    <a href="https://github.com/SambuddhaRoy/redline" class="git"><svg viewBox="0 0 16 16" width="17" height="17" aria-hidden="true"><path fill="currentColor" d="M8 0a8 8 0 0 0-2.53 15.59c.4.07.55-.17.55-.38v-1.34c-2.23.48-2.7-1.07-2.7-1.07-.36-.93-.89-1.17-.89-1.17-.73-.5.05-.49.05-.49.8.06 1.23.83 1.23.83.71 1.22 1.87.87 2.33.66.07-.52.28-.87.5-1.07-1.77-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.6 7.6 0 0 1 4 0c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48v2.19c0 .21.15.46.55.38A8 8 0 0 0 8 0"/></svg><span>GitHub</span></a>
+    <a href="download.html" class="go" aria-current="page">Download</a>
+  </nav>
+</header>
+
+<main>
+  <section class="sub" data-wave=".78,.5,.42,.85,.7">
+    <h1 class="smear"><span data-in>Download</span></h1>
+    <div class="gets">
+      <div data-in data-wait="120">
+        <h2>Windows</h2>
+        <p class="quiet">The app that runs the models. Start here.</p>
+        <p><a class="bar" id="exe" href="https://github.com/SambuddhaRoy/redline/releases/latest">Download for Windows</a></p>
+        <p class="quiet" id="exe-about">Windows 11, 64-bit</p>
+      </div>
+      <div data-in data-wait="200">
+        <h2>Android</h2>
+        <p class="quiet">The remote for your phone. It needs the Windows app.</p>
+        <p><a class="bar" id="apk" href="https://github.com/SambuddhaRoy/redline/releases/latest">Download for Android</a></p>
+        <p class="quiet" id="apk-about">Android 11 or newer</p>
+      </div>
+    </div>
+    <p data-in class="quiet wide">Both come straight from the <a href="https://github.com/SambuddhaRoy/redline/releases/latest">latest release on GitHub</a>. Windows may say it doesn't know the publisher, because the installer has no paid certificate. The Windows app updates itself.</p>
+  </section>
+
+  <section id="specs" data-wave=".1,.6,.36,.7,.34">
+    <h2 class="smear" data-words>Recommended specs.</h2>
+    <p data-in class="lead">You need Windows 11. The rest depends on the size of model you want to run.</p>
+    <div class="sheet" id="sheet-specs" data-in></div>
+    <p data-in class="quiet wide">With less card memory than listed, a model still runs, partly from system memory and slower. Redline picks the llama.cpp build for your card: CUDA for NVIDIA, Vulkan for AMD and Intel. TensorRT is the one part that needs NVIDIA: an RTX 30 or newer, driver 615 or newer, and 30 GB of free disk while it installs.</p>
+  </section>
+
+  <section id="after" data-wave=".85,.6,.36,.7,.36">
+    <h2 class="smear" data-words>Then four steps.</h2>
+    <ol class="steps">
+      <li data-in><b>Open it.</b> Redline looks at your PC and gets the right engine by itself.</li>
+      <li data-in data-wait="60"><b>Pick a model.</b> It suggests one that suits your card. The smallest is 1.8 GB.</li>
+      <li data-in data-wait="120"><b>Open your agent.</b> Redline's models are in its list. No agent yet? Redline can install OpenCode.</li>
+      <li data-in data-wait="180"><b>Pair your phone.</b> Type the code from the app's phone screen, once.</li>
+    </ol>
+  </section>
+</main>
+
+<footer>
+  <div><b>Redline</b><a href="index.html#models">Models</a><a href="index.html#agents">Agents</a><a href="index.html#phone">Phone</a><a href="benchmarks.html">Benchmarks</a></div>
+  <div><b>Get it</b><a href="download.html">Windows</a><a href="download.html">Android</a><a href="https://github.com/SambuddhaRoy/redline/releases">All releases</a></div>
+  <div><b>Help</b><a href="https://github.com/SambuddhaRoy/redline#readme">Documentation</a><a href="https://github.com/SambuddhaRoy/redline/issues">Report a bug</a><a href="https://github.com/SambuddhaRoy/redline">GitHub</a></div>
+  <p>© 2026 Sam Roy. All rights reserved.</p>
+</footer>
+<script type="module" src="download.js" onerror="document.documentElement.classList.remove('js')"></script>
+</body>
+</html>
