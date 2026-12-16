@@ -59,7 +59,7 @@ export async function compact(b, ctx, post) {
   const prompt = (await post('/apply-template', { messages: msgs, tools: b.tools })).json?.prompt;
   // TensorRT-LLM can't count for us. Code and JSON run 3 to 4 characters a token; 3 compacts a little early, never late.
   const tokens = prompt !== undefined ? (await post('/tokenize', { content: prompt })).json?.tokens?.length ?? 0
-    : JSON.stringify({ messages: msgs, tools: b.tools }).length / 3;
+    : Buffer.byteLength(JSON.stringify({ messages: msgs, tools: b.tools })) / 3; // bytes: a Chinese character is 3 and about half a token
   if (tokens < ctx * LIMIT) return null;
 
   const s = systems(msgs);

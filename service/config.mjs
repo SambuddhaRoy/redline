@@ -1,4 +1,5 @@
 // Paths, ports and per-model settings, shared by the service's modules.
+import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync, createWriteStream } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -46,11 +47,24 @@ export function saveLinks(patch) {
   save();
 }
 
-/** Streams a URL to a file. Resumes from `<dest>.part` after an interruption; onBytes gets each chunk's size. */
-export async function fetchTo(url, dest, { onBytes = () => {}, signal } = {}) {
+/** The NVIDIA card CUDA puts first: the newest, then the one with the most memory. cc: 12 for RTX 50, 8.9 RTX 40, 8.6 RTX 30. */
+export function gpu() {
+  try {
+    const [best] = execFileSync('nvidia-smi', ['--query-gpu=name,memory.total,memory.used,compute_cap,driver_version', '--format=csv,noheader,nounits'],
+      { encoding: 'utf8', windowsHide: true, timeout: 5000 }).trim().split('\n').map((l) => l.split(',').map((s) => s.trim())).sort((a, b) => b[3] - a[3] || b[1] - a[1]);
+    const [name, total, used, cc, driver] = best;
+    return { name, total_mib: +total, used_mib: +used, free_mib: total - used, cc: +cc, driver };
+  } catch { return null; }
+}
+
+/** Streams a URL to a file. Resumes from `<dest>.part` after an interruption; onBytes gets each chunk's size.
+ *  bytes: the file's size, when it's known. */
+export async function fetchTo(url, dest, { onBytes = () => {}, signal, bytes } = {}) {
   mkdirSync(dirname(dest), { recursive: true });
   const part = dest + '.part';
-  const have = existsSync(part) ? statSync(part).size : 0;
+  let have = existsSync(part) ? statSync(part).size : 0;
+  if (bytes && have === bytes) { onBytes(have); return renameSync(part, dest); } // only the rename was missing
+  if (bytes && have > bytes) have = 0; // not a part of this file
   const res = await fetch(url, { headers: { 'User-Agent': 'redline', ...(have && { Range: `bytes=${have}-` }) }, signal });
   if (!res.ok) throw new Error(`${url} answered ${res.status}`);
   const resumed = res.status === 206;

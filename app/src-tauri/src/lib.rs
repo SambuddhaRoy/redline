@@ -58,6 +58,9 @@ fn stop_service(app: &AppHandle) {
     if let Some(child) = app.state::<Service>().0.lock().unwrap().take() {
         let _ = Command::new("taskkill").args(["/PID", &child.id().to_string(), "/T", "/F"])
             .stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(CREATE_NO_WINDOW).status();
+        // TensorRT runs inside WSL, out of taskkill's reach. Does nothing on a PC without it
+        let _ = Command::new("wsl").args(["--terminate", "Redline"])
+            .stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(CREATE_NO_WINDOW).status();
     }
 }
 

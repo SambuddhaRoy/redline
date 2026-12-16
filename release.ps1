@@ -23,9 +23,8 @@ $env:TAURI_SIGNING_PRIVATE_KEY = Get-Content (Join-Path $env:USERPROFILE '.tauri
 $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = ''
 Push-Location (Join-Path $PSScriptRoot 'app')
 & npm run tauri build 2>&1 | Select-Object -Last 4
-$code = $LASTEXITCODE
 Pop-Location
-$LASTEXITCODE = $code; Check 'Build'
+Check 'Build'
 
 # The phone app, signed with a key of its own
 $env:JAVA_HOME = Join-Path $env:ProgramFiles 'Android\Android Studio\jbr'
@@ -36,9 +35,8 @@ if (-not (Test-Path $key)) {
 }
 Push-Location (Join-Path $PSScriptRoot 'mobile')
 & .\gradlew.bat assembleRelease "-PredlineVersion=$v" -q 2>&1 | Select-Object -Last 8
-$code = $LASTEXITCODE
 Pop-Location
-$LASTEXITCODE = $code; Check 'Phone app build'
+Check 'Phone app build'
 # no version in the name, so the website's link always gets the latest
 $apk = Join-Path $PSScriptRoot 'mobile\app\build\outputs\apk\release\Redline-Android.apk'
 Copy-Item (Join-Path $PSScriptRoot 'mobile\app\build\outputs\apk\release\app-release.apk') $apk -Force

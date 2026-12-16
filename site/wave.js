@@ -94,7 +94,7 @@ export function startWave(canvas, { still = false } = {}) {
   function size() {
     const dpr = Math.min(devicePixelRatio || 1, 2), small = innerWidth < 640;
     cw = Math.round((small ? 8 : 10) * dpr); ch = Math.round((small ? 12 : 15) * dpr);
-    canvas.width = Math.ceil(innerWidth * dpr); canvas.height = Math.ceil(innerHeight * dpr);
+    canvas.width = Math.ceil(canvas.clientWidth * dpr); canvas.height = Math.ceil(canvas.clientHeight * dpr); // without the scrollbar
     cols = Math.ceil(canvas.width / cw); rows = Math.ceil(canvas.height / ch);
     if (field) { gl.deleteTexture(field.x); gl.deleteFramebuffer(field.f); gl.deleteTexture(atlas); }
     field = tex(cols, rows, gl.RGBA8, gl.UNSIGNED_BYTE, gl.NEAREST);
@@ -111,6 +111,7 @@ export function startWave(canvas, { still = false } = {}) {
     for (const k of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, k, gl.NEAREST);
   }
   function init() {
+    gl.getExtension('EXT_color_buffer_float'); // again after a lost context
     P = { stir: prog(STIR), field: prog(FIELD), glyph: prog(GLYPH) };
     gl.bindVertexArray(gl.createVertexArray());
     A = tex(SW, SH, gl.RGBA16F, gl.HALF_FLOAT, gl.LINEAR); B = tex(SW, SH, gl.RGBA16F, gl.HALF_FLOAT, gl.LINEAR);
@@ -166,6 +167,6 @@ export function startWave(canvas, { still = false } = {}) {
     shape(...s) { if (s.some((v, i) => v !== to[i])) { to.splice(0, 5, ...s); if (still) go(); } },
     rev(v) { revTo = v; },
     /** DOMRects to keep clear. */
-    avoid(rects) { text.fill(-1); rects.slice(0, 8).forEach((r, i) => text.set([r.left / innerWidth, 1 - r.bottom / innerHeight, r.right / innerWidth, 1 - r.top / innerHeight], i * 4)); },
+    avoid(rects) { text.fill(-1); rects.slice(0, 8).forEach((r, i) => text.set([r.left / canvas.clientWidth, 1 - r.bottom / innerHeight, r.right / canvas.clientWidth, 1 - r.top / innerHeight], i * 4)); },
   };
 }

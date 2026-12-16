@@ -47,7 +47,7 @@ fi
 /usr/local/cuda/bin/nvcc --version
 
 step pytorch
-[ -x "$VENV/bin/python" ] || python3.12 -m venv "$VENV"
+python3.12 -m venv "$VENV"   # every time: it repairs one a killed run left without pip
 "$VENV/bin/pip" install -q --no-cache-dir --upgrade pip wheel
 "$VENV/bin/pip" install --no-cache-dir "torch==$TORCH" torchvision --index-url "$TORCH_INDEX"
 # pin what we just installed, so the next step can't swap it for a cu130 build

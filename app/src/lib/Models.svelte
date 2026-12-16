@@ -98,7 +98,7 @@
             <span class="muted small">
               {d.status === 'downloading' ? `${gb(d.done)} of ${gb(d.bytes)}` : d.status === 'error' ? d.error : 'cancelled'}
             </span>
-            <span class="bar"><span style="width: {(d.done / d.bytes) * 100}%"></span></span>
+            <span class="bar"><span style="width: {(d.done / (d.bytes || 1)) * 100}%"></span></span>
           </div>
           {#if d.status === 'downloading'}
             <button class="pill quiet" onclick={() => act(() => api('/api/downloads/' + d.id, 'DELETE'))}>cancel</button>

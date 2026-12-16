@@ -5,7 +5,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileS
 import { freemem } from 'node:os';
 import { join } from 'node:path';
 import { entryFor, trtNeeds } from './catalog.mjs';
-import { ENGINE_PORT, GiB, LLAMA, LOGS, fetchTo, modelSettings } from './config.mjs';
+import { ENGINE_PORT, GiB, LLAMA, LOGS, fetchTo, gpu, modelSettings } from './config.mjs';
 import { library } from './hub.mjs';
 import * as trt from './trt.mjs';
 
@@ -13,19 +13,12 @@ export const engine = { state: 'stopped', model: null, context: null, error: nul
 export const llama = { tag: null, installing: false, progress: 0, error: null };
 const log = []; // last lines of the engine's output, for errors
 export const inflight = new Set(); // requests the engine is answering. WSL keeps their sockets open after the engine is gone
-let proc = null, queue = Promise.resolve(), pending = null;
+let proc = null, pending = null, turn = 0; // turn: goes up when the user unloads, which drops loads that haven't started
+let queue = trt.trt.installed ? trt.stop() : Promise.resolve(); // an update or a crash leaves TensorRT running in Linux, on our port
 
 const CURRENT = join(LLAMA, 'current.txt');
 if (existsSync(CURRENT)) llama.tag = readFileSync(CURRENT, 'utf8').trim();
 const server = () => llama.tag && join(LLAMA, llama.tag, 'llama-server.exe');
-
-export function gpu() {
-  try {
-    const [name, total, used] = execFileSync('nvidia-smi', ['--query-gpu=name,memory.total,memory.used', '--format=csv,noheader,nounits'],
-      { encoding: 'utf8', windowsHide: true, timeout: 5000 }).split('\n')[0].split(',').map((s) => s.trim());
-    return { name, total_mib: +total, used_mib: +used, free_mib: total - used };
-  } catch { return null; }
-}
 
 /** Latest ggml-org release that has the Windows CUDA 13 build, plus the CUDA runtime DLLs it needs. */
 export async function installLlama() {
@@ -85,6 +78,8 @@ function flags(m, s, g) {
   // Vision projector on the GPU only when the whole model fits there; otherwise its VRAM pushes experts to RAM and slows
   // every token. Qwen4 at 128K: text 1,459/77 tok/s with it on the CPU vs 1,283/73 on the GPU; a screenshot took 15 s both ways.
   if (m.mmproj) a.push('--mmproj', join(m.dir, m.mmproj), ...(onGpu ? [] : ['--no-mmproj-offload']));
+  // defaults for requests that don't set them; the user's own flags come later and win
+  for (const [k, f] of [['temperature', '--temp'], ['top_p', '--top-p'], ['top_k', '--top-k'], ['min_p', '--min-p']]) if (t.sampling?.[k] !== undefined) a.push(f, String(t.sampling[k]));
   return [...a, ...(t.flags ?? []), ...s.extra.split(/\s+/).filter(Boolean)];
 }
 
@@ -100,7 +95,8 @@ async function stop() {
   Object.assign(engine, { state: 'stopped', model: null, context: null, error: null, since: Date.now() });
 }
 
-async function start(id) {
+async function start(id, mine) {
+  if (mine !== turn) return;
   const m = library().find((x) => x.id === id);
   if (!m) throw new Error(`No downloaded model '${id}'.`);
   const isTrt = m.engine === 'trt';
@@ -108,6 +104,7 @@ async function start(id) {
   const hadOne = !!proc;
   await stop();
   if (hadOne) await new Promise((r) => setTimeout(r, 1500)); // let the driver hand the old model's VRAM back
+  if (mine !== turn) return;
   const s = modelSettings(id);
   const g = gpu();
   if (isTrt) { // it can't spill into system memory, and dies minutes into loading when short, so say it now
@@ -152,22 +149,25 @@ async function start(id) {
 /** Loads run one after another; a load asked for while the same model is loading waits for that one. */
 export function load(id) {
   pending = id;
-  queue = queue.catch(() => {}).then(() => start(id))
-    .catch((e) => { Object.assign(engine, { state: 'error', model: id, context: null, error: e.message, since: Date.now() }); throw e; })
+  const mine = turn;
+  queue = queue.catch(() => {}).then(() => start(id, mine))
+    .catch((e) => { if (!proc) Object.assign(engine, { state: 'error', model: id, context: null, error: e.message, since: Date.now() }); throw e; })
     .finally(() => { if (pending === id) pending = null; });
   return queue;
 }
 export function unload() {
-  queue = queue.catch(() => {}).then(stop);
+  turn++;
+  const now = proc && stop(); // a load in progress ends with its process
+  queue = queue.catch(() => {}).then(() => now).then(stop);
   return queue;
 }
 
 /** Makes the requested model ready, loading it on demand (like LM Studio's JIT loading). */
 export async function ensure(id) {
   // a crashed or refused load is tried again: the reason (VRAM in use, a driver hiccup) is often gone by the next request
-  if (id && id !== pending && (id !== engine.model || engine.state === 'error')) await load(id).catch(() => {});
+  if (id && id !== pending && (id !== engine.model || engine.state === 'error')) await load(id);
   else await queue.catch(() => {});
-  if (engine.state !== 'ready') throw new Error(engine.error ?? (engine.model ? `${engine.model} isn't ready.` : 'No model is loaded.'));
+  if (engine.state !== 'ready' || (id && engine.model !== id)) throw new Error(engine.error ?? (id ? `${id} isn't loaded.` : 'No model is loaded.'));
   return engine.model;
 }
 

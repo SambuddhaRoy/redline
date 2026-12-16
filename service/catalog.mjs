@@ -49,7 +49,7 @@ export const CATALOG = [
     trt: { cc: 8.9, kv: 8192, kv_dtype: 'fp8', recurrent: true, args: ['--tool_parser', 'qwen3_coder', '--reasoning_parser', 'nano-v3'] }, tune: {} },
   { size: '9B', name: 'Ornith 1.5 9B', engine: 'trt', repo: 'ornith-ai/Ornith-1.5-9B-NVFP4', quant: 'NVFP4', bytes: 8818103892, context: 65536, context_max: 262144,
     note: 'The same model as the llama.cpp 9B, on the engine that reads prompts fastest.', license: 'MIT',
-    trt: { cc: 12, kv: 16384, kv_dtype: 'fp8', recurrent: true, args: ['--tool_parser', 'qwen3_coder', '--reasoning_parser', 'qwen3_5'] },
+    trt: { cc: 12, kv: 16384, kv_dtype: 'fp8', recurrent: true, think: true, args: ['--tool_parser', 'qwen3_coder', '--reasoning_parser', 'qwen3_5'] },
     tune: { sampling: { temperature: 0.6, top_p: 0.95, top_k: 20 } } },
   { size: '14B', name: 'Qwen3 14B', engine: 'trt', repo: 'nvidia/Qwen3-14B-NVFP4', quant: 'NVFP4', bytes: 10544431632, context: 32768, context_max: 40960,
     note: 'The biggest that fits a 16 GB card on this engine. Its short context limits it to small tasks.', license: 'Apache 2.0',

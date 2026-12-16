@@ -139,7 +139,7 @@ function arrive(node) {
   filter.append(blur); $('filters').append(filter);
   moving.add({ node, filter, blur, t0: performance.now() + +(node.dataset.wait ?? 0), far: +(node.dataset.far ?? 260) * (1 + smear * .9) });
 }
-if (!still) watch = new IntersectionObserver((list) => { for (const e of list) if (e.isIntersecting) { watch.unobserve(e.target); arrive(e.target); } }, { rootMargin: '0px 0px -8% 0px' });
+if (!still) watch = new IntersectionObserver((list) => { for (const e of list) if (e.isIntersecting) { watch.unobserve(e.target); arrive(e.target); } }, { rootMargin: '0px 0px -60px 0px' });
 if (!still) all('[data-in]').forEach((n) => watch.observe(n));
 
 const MS = 780;
@@ -158,7 +158,8 @@ function move(now) {
 }
 
 // ---- scrolling is the throttle: the wave speeds up and reddens, and big type smears until you stop
-const wave = startWave($('wave'), { still });
+let wave = null;
+try { wave = startWave($('wave'), { still }); } catch (e) { console.warn(e); } // the page works without it
 const stops = all('[data-wave]').map((n) => ({ n, s: n.dataset.wave.split(',').map(Number) }));
 const quiet = all('.lead, .quiet, .lanes, .picks, .start, .pick, .under, .last p');
 const big = all('.smear'), smearBlur = document.querySelector('#smear feGaussianBlur');

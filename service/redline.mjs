@@ -5,17 +5,17 @@
 import { createServer, request as httpRequest } from 'node:http';
 import { appendFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { ENGINE_PORT, LOGS, PORT, modelSettings, saveModelSettings } from './config.mjs';
+import { ENGINE_PORT, LOGS, PORT, gpu, modelSettings, saveModelSettings } from './config.mjs';
 import * as connect from './connect.mjs';
 import { entryFor } from './catalog.mjs';
 import { compact } from './compact.mjs';
-import { engine, ensure, gpu, inflight, installLlama, llama, load, record, shutdown, speeds, unload } from './engine.mjs';
+import { engine, ensure, inflight, installLlama, llama, load, record, shutdown, speeds, unload } from './engine.mjs';
 import { cancel, catalog, download, downloads, fit, library, quants, remove, search } from './hub.mjs';
 import { phoneInfo, startPhone } from './phone.mjs';
 import * as trt from './trt.mjs';
 
 const VERSION = '1.0.3';
-let active = 0; // /v1 requests in flight
+let active = 0, used = 0; // /v1 requests in flight, and when the last one ended
 // The desktop app's webview, and Vite while working on its UI. Other web pages get no access: a page in your
 // browser could otherwise delete models or rewrite your OpenCode config.
 const ORIGINS = new Set(['http://tauri.localhost', 'tauri://localhost', 'http://localhost:1420']);
@@ -31,6 +31,7 @@ const send = (res, code, body) => {
 };
 const body = (req) => new Promise((ok, fail) => {
   let s = '';
+  req.setEncoding('utf8'); // a character can arrive in two chunks
   req.on('data', (c) => (s += c));
   req.on('end', () => { try { ok(s ? JSON.parse(s) : {}); } catch { fail(new Error('Request body must be JSON.')); } });
 });
@@ -83,12 +84,17 @@ async function proxy(req, res, path, b) {
       b.model = id;
       trimReasoning(b.messages);
       if (route === '/v1/responses') tidyResponses(b);
-      const c = entryFor(library().find((m) => m.id === id)); // one of our picks: its own sampling where the agent doesn't set any
-      for (const [k, v] of Object.entries(c?.tune.sampling ?? {})) b[k] ??= v;
+      const c = entryFor(library().find((m) => m.id === id));
       if (b.reasoning_effort && effortLevels.has(id)) b.reasoning_effort = nearestEffort(b.reasoning_effort, effortLevels.get(id));
       // older llama-server builds leave reasoning_effort out of the chat template; templates that read it get it here
       if (b.reasoning_effort) b.chat_template_kwargs = { ...b.chat_template_kwargs, reasoning_effort: b.reasoning_effort };
-      if (c?.trt && route.endsWith('/completions')) trt.adapt(b, c.trt); // its Responses and Messages routes take what Codex and Claude Code send
+      if (c?.trt) {
+        for (const [k, v] of Object.entries(c.tune.sampling ?? {})) b[k] ??= v; // llama-server gets these as flags
+        // its parser assumes the model is thinking; when the template doesn't start that, the whole answer counts as a thought
+        if (c.trt.think && route === '/v1/messages') { if (b.thinking?.type !== 'enabled') b.thinking = { type: 'adaptive' }; }
+        else if (c.trt.think) b.chat_template_kwargs = { ...b.chat_template_kwargs, enable_thinking: true };
+      }
+      if (c?.trt && route.endsWith('/completions')) trt.adapt(b); // its Responses and Messages routes take what Codex and Claude Code send
       if (route === '/v1/chat/completions') {
         const note = await compact(b, engine.context, enginePost).catch((e) => `compaction failed: ${e.message}`);
         if (note) appendFileSync(join(LOGS, 'engine.log'), `--- redline: ${note}\n`);
@@ -97,6 +103,7 @@ async function proxy(req, res, path, b) {
   } catch (e) {
     return oaiError(res, /No downloaded/.test(e.message) ? 404 : 503, e.message);
   }
+  if (res.destroyed) return; // the client gave up while the model loaded
   const data = b && Buffer.from(JSON.stringify(b)), sent = Date.now();
   const up = httpRequest({ host: '127.0.0.1', port: ENGINE_PORT, path, method: req.method,
     headers: { 'Content-Type': 'application/json', ...(data && { 'Content-Length': data.length }) } }, async (r) => {
@@ -135,18 +142,18 @@ async function proxy(req, res, path, b) {
 const routes = {
   'GET /api/status': () => status(),
   // The app installs updates only when nothing would be cut off: no answer streaming, no recent use, no download
-  'GET /api/idle': () => ({ idle: active === 0 && Date.now() - (engine.last_request?.at ?? 0) > 10 * 60_000
+  'GET /api/idle': () => ({ idle: active === 0 && Date.now() - used > 10 * 60_000
     && engine.state !== 'starting' && !llama.installing && !trt.trt.installing && ![...downloads.values()].some((d) => d.status === 'downloading') }),
   'GET /api/library': () => library().map((m) => ({ ...m, settings: modelSettings(m.id), fit: fit(m.bytes, gpu()), speeds: speeds[m.id] ?? {}, loaded: engine.model === m.id })),
   'DELETE /api/library/:id': async ({ id }) => { if (engine.model === id) await unload(); remove(id); connect.resync(); },
   'POST /api/load': ({ b }) => { load(b.id).catch(() => {}); return engine; }, // progress shows in /api/status
   'POST /api/unload': () => unload(),
   'GET /api/search': ({ q }) => search(q.get('q') ?? ''),
-  'GET /api/catalog': async () => ({ models: catalog(gpu(), await trt.computeCap()), trt: { ...trt.trt, blocker: trt.trt.installed ? null : await trt.blocker() } }),
+  'GET /api/catalog': async () => ({ models: catalog(gpu()), trt: { ...trt.trt, blocker: trt.trt.installed ? null : await trt.blocker() } }),
   'POST /api/uninstall': async ({ b }) => { // see uninstall.mjs
     await unload();
-    await connect.quit().catch((e) => console.log(e.message));
-    if (b?.all) await trt.uninstall();
+    if (b?.all) await trt.uninstall().catch((e) => console.log(e.message));
+    await connect.quit().catch((e) => console.log(e.message)); // last, so no sync connects them again
     setTimeout(() => process.exit(0), 300);
   },
   'POST /api/trt': () => { trt.install(); return trt.trt; },
@@ -184,7 +191,7 @@ const server = createServer(async (req, res) => {
   }
   if (url.pathname.startsWith('/v1/')) {
     active++;
-    res.on('close', () => active--);
+    res.on('close', () => { active--; used = Date.now(); });
     return proxy(req, res, url.pathname + url.search);
   }
   const parts = url.pathname.split('/');

@@ -82,7 +82,7 @@
 
   <section id="agents" data-wave=".82,.6,.36,.62,.4">
     <h2 class="smear" data-words>Your agents, already connected.</h2>
-    <p data-in class="lead">Redline finds the coding agents on your PC and adds its models to them. Open the one you use and pick a model.</p>
+    <p data-in class="lead">Redline finds the coding agents on your PC and adds its models to them. Open the one you use and pick a model. Claude Code and Codex start with a command that Redline gives you.</p>
     <ul class="names smear" id="names"></ul>
     <p data-in class="quiet">Anything else that speaks the OpenAI API can use <code id="endpoint">http://127.0.0.1:47800/v1</code> <button id="copy" class="link" type="button">Copy</button></p>
   </section>
@@ -109,7 +109,7 @@
 
   <section id="download" class="last" data-wave=".62,.95,.5,1,1">
     <a class="huge smear" href="https://github.com/SambuddhaRoy/redline/releases/latest"><span data-in data-far="700">Download</span></a>
-    <p data-in data-wait="120">Windows 11, an NVIDIA RTX card and 16 GB of memory. Free for personal use. It updates itself.</p>
+    <p data-in data-wait="120">Windows 11, an NVIDIA RTX card, 16 GB of memory and <a href="https://nodejs.org">Node.js</a> 22 or newer. Free for personal use. It updates itself.</p>
   </section>
 </main>
 
@@ -117,6 +117,6 @@
   <a href="https://github.com/SambuddhaRoy/redline">GitHub</a>
   <span>© 2026 Sam Roy. All rights reserved.</span>
 </footer>
-<script type="module" src="main.js"></script>
+<script type="module" src="main.js" onerror="document.documentElement.classList.remove('js')"></script>
 </body>
 </html>

@@ -2,12 +2,12 @@
 // build (0.17 was the last), so it runs in a WSL distro of its own, "Redline", that uninstall() deletes again.
 import { createHash } from 'node:crypto';
 import { execFile, spawn } from 'node:child_process';
-import { createReadStream, existsSync, mkdirSync, readFileSync, rmSync, statfsSync, writeFileSync } from 'node:fs';
+import { createReadStream, existsSync, mkdirSync, readdirSync, rmSync, statfsSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { ENGINE_PORT, GiB, HOME, fetchTo } from './config.mjs';
+import { ENGINE_PORT, GiB, HOME, fetchTo, gpu } from './config.mjs';
 
 const DISTRO = 'Redline';
 const DIR = join(HOME, 'trt');
@@ -26,23 +26,19 @@ export const toWsl = (p) => p.replace(/^([A-Za-z]):/, (_, d) => `/mnt/${d.toLowe
 
 /** null when this PC can run it, else one sentence saying what's missing. */
 export async function blocker() {
-  let driver, cc;
-  try {
-    [driver, cc] = (await run('nvidia-smi', ['--query-gpu=driver_version,compute_cap', '--format=csv,noheader'], { windowsHide: true, timeout: 5000 })).stdout.split('\n')[0].split(',').map((s) => s.trim());
-  } catch { return 'It needs an NVIDIA graphics card.'; }
-  if (+cc < 8.6) return 'It needs an RTX 30-series card or newer.';
-  if (parseInt(driver) < 615) return `It needs NVIDIA driver 615 or newer. This PC has ${driver}.`;
-  try { await wsl(['--version'], { timeout: 15_000 }); } catch {
+  const g = gpu();
+  if (!g) return 'It needs an NVIDIA graphics card.';
+  if (g.cc < 8.6) return 'It needs an RTX 30-series card or newer.';
+  if (parseInt(g.driver) < 615) return `It needs NVIDIA driver 615 or newer. This PC has ${g.driver}.`;
+  let version;
+  try { version = (await wsl(['--version'], { timeout: 15_000 })).stdout.match(/\d+(\.\d+)+/)?.[0]; } catch {
     return 'It needs WSL. Run "wsl --install --no-distribution" in a terminal as administrator, then restart Windows.';
   }
-  if (!trt.installed && statfsSync(HOME).bavail * statfsSync(HOME).bsize < NEEDS) return `It needs ${NEEDS / GiB} GB free on the drive that holds ${HOME}.`;
+  if (version && version.localeCompare('2.4.4', 'en', { numeric: true }) < 0) return 'It needs a newer WSL. Run "wsl --update" in a terminal, then try again.';
+  // a setup that stopped halfway has used part of this already
+  if (!existsSync(join(DIR, 'distro', 'ext4.vhdx')) && statfsSync(HOME).bavail * statfsSync(HOME).bsize < NEEDS) return `It needs ${NEEDS / GiB} GB free on the drive that holds ${HOME}.`;
   return null;
 }
-/** 12.0 for RTX 50, 8.9 for RTX 40, 8.6 for RTX 30. */
-export async function computeCap() {
-  try { return +(await run('nvidia-smi', ['--query-gpu=compute_cap', '--format=csv,noheader'], { windowsHide: true, timeout: 5000 })).stdout.split('\n')[0]; } catch { return 0; }
-}
-
 const distros = async () => (await wsl(['-l', '-q']).catch(() => ({ stdout: '' }))).stdout.split(/\r?\n/).map((s) => s.trim());
 
 export async function install() {
@@ -51,7 +47,12 @@ export async function install() {
   try {
     const why = await blocker();
     if (why) throw new Error(why);
-    if (!(await distros()).includes(DISTRO)) {
+    let there = (await distros()).includes(DISTRO);
+    if (there) try { await wsl(['-d', DISTRO, '-u', 'root', '--exec', 'true']); } catch { // its disk is gone or broken
+      await wsl(['--unregister', DISTRO]);
+      there = false;
+    }
+    if (!there) {
       trt.step = 'downloading Ubuntu';
       mkdirSync(DIR, { recursive: true });
       const img = join(DIR, 'ubuntu.wsl');
@@ -116,7 +117,7 @@ export function serve(m, t, context) {
     'CUDA_HOME=/usr/local/cuda', 'PATH=/usr/local/cuda/bin:/opt/redline/venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/lib/wsl/lib',
     'TRTLLM_NO_USAGE_STATS=1', 'DO_NOT_TRACK=1', 'HF_HUB_OFFLINE=1', 'PYTORCH_ALLOC_CONF=expandable_segments:True', 'OMPI_ALLOW_RUN_AS_ROOT=1', 'OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1',
     'TORCHINDUCTOR_CACHE_DIR=/opt/redline/cache',
-    'sh', '-ec', UNPACK, 'sh', `${m.id} ${m.sha}`,
+    'sh', '-ec', UNPACK, 'sh', `${m.id} ${m.sha}`, String(readdirSync(m.dir).length),
     'trtllm-serve', MODEL, '--host', '127.0.0.1', '--port', String(ENGINE_PORT), '--served_model_name', m.id,
     '--max_seq_len', String(context), '--config', toWsl(cfg), '--generation-config', 'auto', '--no-telemetry', ...t.args], { env, windowsHide: true });
   const tar = spawn(join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'tar.exe'), ['-cf', '-', '-C', m.dir, '.'], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
@@ -126,7 +127,7 @@ export function serve(m, t, context) {
 // WSL reads Windows files at 130 MB/s, and 520 MB/s through a pipe. So the model comes in as a tar stream and the last
 // one stays on the Linux disk: one model's worth of space, and the next start skips the copy.
 const MODEL = '/opt/redline/model';
-const UNPACK = `if [ "$(cat ${MODEL}.id 2>/dev/null)" != "$1" ]; then rm -rf ${MODEL} ${MODEL}.id; mkdir ${MODEL}; tar -xf - -C ${MODEL}; echo "$1" > ${MODEL}.id; fi; shift; exec "$@" </dev/null`;
+const UNPACK = `if [ "$(cat ${MODEL}.id 2>/dev/null)" != "$1" ]; then rm -rf ${MODEL} ${MODEL}.id; mkdir ${MODEL}; tar -xf - -C ${MODEL}; [ "$(ls -A ${MODEL} | wc -l)" = "$2" ] || { echo "error: copying the model into Linux didn't finish. Load it again." >&2; exit 1; }; echo "$1" > ${MODEL}.id; fi; shift 2; exec "$@" </dev/null`;
 /** Stopping the distro ends the engine and its MPI workers and gives the GPU and the RAM back in one go. */
 export const stop = () => wsl(['--terminate', DISTRO]).catch(() => {});
 export const FATAL = 'Error in event loop'; // its executor thread died; /health still answers, but every request hangs
@@ -138,11 +139,9 @@ const FIELDS = new Set(['model', 'messages', 'prompt', 'tools', 'tool_choice', '
 const EFFORT = { minimal: 'low', xhigh: 'high' }; // it takes none, low, medium, high, max
 
 /** Rewrites a chat request, in place, into one trtllm-serve accepts. */
-export function adapt(b, t) {
+export function adapt(b) {
   for (const k of Object.keys(b)) if (!FIELDS.has(k)) delete b[k];
   if (EFFORT[b.reasoning_effort]) b.reasoning_effort = EFFORT[b.reasoning_effort];
-  // its reasoning parser assumes the model is thinking; if the template doesn't start that, the whole answer is taken for a thought
-  if (t.think) b.chat_template_kwargs = { ...b.chat_template_kwargs, enable_thinking: true };
   // it answers a call to a tool without parameters with empty arguments, then refuses to read them back (#20503)
   for (const m of b.messages ?? []) for (const c of m.tool_calls ?? []) if (c.function?.arguments === '') c.function.arguments = '{}';
 }

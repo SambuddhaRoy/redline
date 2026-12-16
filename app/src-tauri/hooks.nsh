@@ -1,5 +1,7 @@
 ; Uninstalling takes Redline out of the coding agents' configs. Not for updates, which run the uninstaller as well.
 !macro NSIS_HOOK_PREUNINSTALL
+  ; asks to close Redline first, so cancelling there changes nothing
+  !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
   ${If} $UpdateMode <> 1
     DetailPrint "Disconnecting coding agents..."
     ${If} $DeleteAppDataCheckboxState = 1

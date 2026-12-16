@@ -149,14 +149,17 @@ export async function download(repo, file, onDone = () => {}, g = null) {
   if (!file && !c) throw new Error('Pick a file to download.');
   const id = modelId(file ?? repo);
   if (downloads.get(id)?.status === 'downloading') return downloads.get(id);
-  const { parts, describe } = file ? await ggufPlan(repo, file) : await trtPlan(c, g);
-  const job = { id, repo, file, bytes: parts.reduce((n, p) => n + p.bytes, 0), done: 0, status: 'downloading', error: null, abort: new AbortController() };
-  downloads.set(id, job);
+  const job = { id, repo, file, bytes: 0, done: 0, status: 'downloading', error: null, abort: new AbortController() };
+  downloads.set(id, job); // before the lookup: a second click must find it
+  let plan;
+  try { plan = file ? await ggufPlan(repo, file) : await trtPlan(c, g); } catch (e) { downloads.delete(id); throw e; }
+  const { parts, describe } = plan;
+  job.bytes = parts.reduce((n, p) => n + p.bytes, 0);
   (async () => {
     const dir = join(MODELS, id);
     for (const p of parts) {
       if (existsSync(join(dir, p.file))) { job.done += p.bytes; continue; }
-      await fetchTo(`${HF}/${p.repo}/resolve/${p.sha}/${p.file}`, join(dir, p.file), { onBytes: (n) => (job.done += n), signal: job.abort.signal });
+      await fetchTo(`${HF}/${p.repo}/resolve/${p.sha}/${p.file}`, join(dir, p.file), { bytes: p.bytes, onBytes: (n) => (job.done += n), signal: job.abort.signal });
     }
     writeFileSync(join(dir, 'model.json'), JSON.stringify({ id, repo, ...describe(dir), downloaded_at: Date.now() }, null, 1));
     job.status = 'done';
@@ -166,7 +169,8 @@ export async function download(repo, file, onDone = () => {}, g = null) {
 }
 
 /** The catalog as this PC sees it: the right file for the card, whether it fits, whether it's already here. */
-export function catalog(g, cc) {
+export function catalog(g) {
+  const cc = g?.cc ?? 0;
   const have = new Set(library().map((m) => m.id));
   const vram = g ? Math.round(g.total_mib / 1024) : 0;
   return CATALOG.map(({ files, trt, tune, draft, ...c }) => {
