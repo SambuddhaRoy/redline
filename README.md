@@ -6,8 +6,6 @@ Redline is a Windows app that runs open models on your own PC, tuned to be fast,
 
 **[Website](https://sambuddharoy.github.io/redline/)** · **[Download](https://sambuddharoy.github.io/redline/download.html)** · [Benchmarks](https://sambuddharoy.github.io/redline/benchmarks.html) · [Report a bug](https://github.com/SambuddhaRoy/redline/issues)
 
-> `main` is ahead of the latest release. Basalt, TensorRT, the Android app and automatic connections to every agent arrive with version 1.1.
-
 ## What it does
 
 - Suggests one model per size, from 2B to 35B, with settings measured for each. You can also search Hugging Face and run any GGUF.
