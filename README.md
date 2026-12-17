@@ -6,14 +6,14 @@ Redline is a Windows app that runs open models on your own PC, tuned to be fast,
 
 **[Website](https://sambuddharoy.github.io/redline/)** · **[Download](https://sambuddharoy.github.io/redline/download.html)** · [Benchmarks](https://sambuddharoy.github.io/redline/benchmarks.html) · [Report a bug](https://github.com/SambuddhaRoy/redline/issues)
 
-> `main` is ahead of the latest release. TensorRT, the Android app and automatic connections to every agent arrive with version 1.1.
+> `main` is ahead of the latest release. Basalt, TensorRT, the Android app and automatic connections to every agent arrive with version 1.1.
 
 ## What it does
 
 - Suggests one model per size, from 2B to 35B, with settings measured for each. You can also search Hugging Face and run any GGUF.
 - Runs models bigger than your graphics card. What doesn't fit goes in system memory.
 - Works with NVIDIA, AMD and Intel cards, or none.
-- Offers NVIDIA's own engine, TensorRT-LLM, as a second engine for RTX cards.
+- Offers two more engines for NVIDIA cards: Basalt for RTX 50, and NVIDIA's own TensorRT-LLM for RTX 30 and newer.
 - Finds the coding agents on your PC and adds its models to them.
 - Lets you start jobs, read diffs and approve commands from your phone.
 
@@ -28,6 +28,8 @@ The same model file in stock llama.cpp and in Redline, in tokens a second:
 | Ornith 1.5 9B | 4,876 / 89.8 | 4,736 / **205.5** |
 | Inkling 2 Mini, 16.4 GB | 580 / 35.1 | **2,109 / 48.2** |
 | Qwen4 35B-A3B, 26.8 GB | 1,257 / 73.6 | **1,724 / 161.8** |
+
+On Basalt, the same Inkling reads 7,136 and writes 150.
 
 Measured on an RTX 5070 Ti 16 GB, a Ryzen 7 9700X and 32 GB of DDR5-5600. Your results will vary with your hardware. [docs/speed.md](docs/speed.md) has every model, the settings and what each one changed.
 
@@ -50,7 +52,7 @@ You need Windows 11. These are recommendations for the rest. With less card memo
 | 25B | 12 GB | 32 GB |
 | 35B | 16 GB | 32 GB |
 
-Only TensorRT needs an NVIDIA card: an RTX 30 or newer.
+The two extra engines need an NVIDIA card: an RTX 30 or newer for TensorRT, an RTX 50 with 16 GB for Basalt's model.
 
 ## Agents
 
@@ -61,6 +63,7 @@ OpenCode, Cline, Hermes Agent, Claude Code, Codex CLI, GitHub Copilot CLI, Pi, G
 - [Speed](docs/speed.md): the measurements and the settings behind them
 - [Agents](docs/agents.md): what Redline writes to each agent's config, and how to undo it
 - [Phone](docs/phone.md): pairing, and using it away from home
+- [Basalt](docs/basalt.md): what it needs and how it compares
 - [TensorRT](docs/tensorrt.md): what it needs and how it compares
 - [How Redline works](docs/development.md): the code, the API, building and releasing
 

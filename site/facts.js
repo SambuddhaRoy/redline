@@ -17,12 +17,21 @@ export const picks = {
     { size: '25B', name: 'Inkling 2 Mini', note: 'Careful reasoning. Partly in system memory', read: 2109, write: 48.2, quant: 'Q4_K_XL', context: '64K', passed: 6, minutes: 5.5 },
     { size: '35B', name: 'Qwen4 35B-A3B', note: 'The strongest coder here. Partly in system memory', read: 1724, write: 161.8, quant: 'IQ3_XXS', context: '64K', passed: 6, minutes: 5 },
   ],
+  // coding: eight larger jobs through OpenCode, not the six small ones (docs/basalt.md)
+  basalt: [
+    { size: '25B', name: 'Inkling 2 Mini', note: 'Three times the speed of the same model on llama.cpp', read: 7136, write: 150.3, quant: 'NVFP4', context: '64K' },
+  ],
   trt: [
     { size: '2B', name: 'Qwen3.5 2B', note: 'Quick questions and single tool calls', read: 20601, write: 171.4, quant: 'BF16', context: '128K', passed: 1, minutes: 32 },
     { size: '4B', name: 'Qwen3.5 4B', note: 'Small coding tasks, on RTX 30 and newer', read: 9001, write: 81.2, quant: 'BF16', context: '64K', passed: 4, minutes: 16 },
     { size: '9B', name: 'Ornith 1.5 9B', note: 'Finished every coding task. Needs an RTX 50', read: 6248, write: 119.5, quant: 'NVFP4', context: '64K', passed: 6, minutes: 8 },
   ],
 };
+// Inkling 2 Mini on both engines, through OpenCode: four jobs, twice each
+export const basalt = [
+  { on: 'llama.cpp', read: 2109, write: 48.2, passed: 8, minutes: 29 },
+  { on: 'Basalt', read: 7136, write: 150.3, passed: 8, minutes: 9.5 },
+];
 export const agents = ['OpenCode', 'Cline', 'Codex CLI', 'Claude Code', 'GitHub Copilot CLI', 'Goose', 'Hermes Agent', 'Kilo Code', 'Pi', 'Crush', 'Mistral Vibe'];
 
 // llama-bench, LFM3 1.7B Q8_0, 2,048-token prompt, 64 tokens out, llama.cpp b13361's Vulkan build

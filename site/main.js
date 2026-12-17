@@ -20,9 +20,10 @@ function choose(box, options, on) {
 // ---- picks
 const SAYS = {
   llama: 'Runs on any recent PC, with or without a graphics card. We tuned these six one setting at a time.',
+  basalt: 'An engine made for RTX 50 cards, for models bigger than the card. Redline installs it when you ask.',
   trt: 'NVIDIA\'s own engine, for RTX cards. Faster at reading long prompts. Redline installs it when you ask.',
 };
-choose($('engine-pick'), [['llama.cpp', 'llama'], ['TensorRT-LLM', 'trt']], (k) => {
+choose($('engine-pick'), [['llama.cpp', 'llama'], ['Basalt', 'basalt'], ['TensorRT-LLM', 'trt']], (k) => {
   $('engine-says').textContent = SAYS[k];
   $('picks').replaceChildren(...picks[k].map((m, i) => {
     const row = el('div', { className: 'row' }, el('span', { className: 'size', textContent: m.size }), el('span', { className: 'name', textContent: m.name }, el('small', { textContent: m.note })),

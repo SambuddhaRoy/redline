@@ -46,7 +46,7 @@
       <Toggle on={m.settings.spec} label="Speculative decoding" change={(spec) => save({ spec })} />
     </div>
   {/if}
-  {#if m.engine !== 'trt'}
+  {#if m.engine !== 'trt' && m.engine !== 'basalt'}
     <div class="row">
       <div><b>extra flags</b><p class="muted small">For llama-server. They override Redline's own. Example: <code>--temp 0.6</code></p></div>
       <input class="field" value={m.settings.extra} placeholder="none" spellcheck="false" onchange={(e) => save({ extra: e.currentTarget.value })} aria-label="Extra llama-server flags" />

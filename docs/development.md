@@ -20,7 +20,7 @@ On first start the service downloads llama.cpp's newest Windows build from its G
 
 Without a graphics card of its own, a PC can still run the small models. LFM3 1.7B on a Ryzen 7 9700X alone reads 239 tokens a second and writes 16.5. That's fine for questions. An agent's first prompt, 13K tokens or so, takes about a minute to read.
 
-TensorRT-LLM has no Windows build, so the models screen offers to set it up in a WSL distro of its own, named `Redline`.
+TensorRT-LLM has no Windows build, so the models screen offers to set it up in a WSL distro of its own, named `Redline`. [Basalt](basalt.md) runs on Windows directly, in `~/.redline/basalt`, and takes cuBLAS from llama.cpp's folder.
 
 A request that names a model that isn't loaded loads it first, so you never have to open the app to start one. OpenCode or the phone asking for a model is enough.
 
@@ -46,9 +46,9 @@ Model ids are the file name without the quant's shard suffix, lowercased: `Inkli
 | `GET /api/search?q=`, `GET /api/quants?repo=` | Hugging Face search, a repo's quants with fit |
 | `POST /api/downloads {"repo","file"}`, `DELETE /api/downloads/:id` | |
 | `PUT /api/settings/:id` | `context`, `spec`, `extra` |
-| `GET /api/catalog` | Redline's picks, and what this PC lacks for TensorRT |
+| `GET /api/catalog` | Redline's picks, and what this PC lacks for Basalt and TensorRT |
 | `POST /api/llama` | Install or update llama.cpp |
-| `POST`/`DELETE /api/trt` | Set up or remove TensorRT |
+| `POST`/`DELETE /api/basalt`, `/api/trt` | Set up or remove Basalt or TensorRT |
 | `POST /api/opencode` | Install OpenCode with winget |
 | `GET /api/connect` | Each agent: installed, connected, turned off, error, command |
 | `PUT /api/connect {"auto"}` | Connect agents automatically, or not |

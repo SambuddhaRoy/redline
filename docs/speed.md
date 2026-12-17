@@ -92,6 +92,10 @@ The coding column counts passes out of six runs: fix a bug until the test passes
 
 The TensorRT 2B answers questions and makes single tool calls correctly, but repeats itself in a loop on a whole coding task. For coding on an RTX card, take Ornith 9B or anything larger on llama.cpp.
 
+**Basalt**
+
+Inkling 2 Mini at 64K reads 7,136 tokens a second and writes 150.3. [How it compares](basalt.md).
+
 What tuning changed, against `llama-server` with default settings on the same file:
 
 - Ornith 9B writes 2.2 times as fast (89.8 to 200.8) with its own MTP head drafting 4 tokens instead of none.

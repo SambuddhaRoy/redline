@@ -17,7 +17,7 @@
 
   const s = $derived(app.status), engine = $derived(s?.engine), gpu = $derived(s?.gpu);
   // what changes the library or the picks: a download ends, a model loads or unloads, an engine or the card is found, the service comes back
-  const key = $derived(s && !app.offline && [engine.model, engine.state, s.trt.installed, s.llama.tag, s.gpu?.name, s.downloads.filter((d) => d.status === 'done').map((d) => d.id)].join());
+  const key = $derived(s && !app.offline && [engine.model, engine.state, s.trt.installed, s.basalt.installed, s.llama.tag, s.gpu?.name, s.downloads.filter((d) => d.status === 'done').map((d) => d.id)].join());
   $effect(() => { if (key) refresh(); });
   $effect(() => { if (app.welcome === 'new' && app.library) setWelcome(app.library.length ? 'done' : 0); });
 

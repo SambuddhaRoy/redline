@@ -44,7 +44,7 @@
       <div><dt>Processor</dt><dd>AMD Ryzen 7 9700X, 8 cores</dd></div>
       <div><dt>Memory</dt><dd>32 GB DDR5-5600, one stick</dd></div>
       <div><dt>System</dt><dd>Windows 11, NVIDIA driver 621.01</dd></div>
-      <div><dt>Engines</dt><dd>llama.cpp b13267, TensorRT-LLM 1.3.0</dd></div>
+      <div><dt>Engines</dt><dd>llama.cpp b13267 and b13409, Basalt 0.8.0, TensorRT-LLM 1.3.0</dd></div>
       <div><dt>Test</dt><dd>Prompts of 13,000 to 17,000 tokens, 600 tokens written. The median of at least three runs</dd></div>
     </dl>
     <div class="vary">
@@ -65,6 +65,13 @@
     <h2 class="smear" data-words>Every pick on llama.cpp.</h2>
     <div class="sheet" id="sheet-llama" data-in></div>
     <p data-in class="quiet wide">Read and written are tokens a second. Coding is how many of six small jobs the model finished through OpenCode, with seven minutes for each: fix a bug until the test passes, add a flag, add key expiry to a two-file store, each one twice. Six runs separate models that finish work from models that don't, and little more.</p>
+  </section>
+
+  <section id="basalt" data-wave=".85,.5,.34,.7,.34">
+    <h2 class="smear" data-words>Inkling on Basalt.</h2>
+    <p data-in class="lead">The same 25B model on an engine made for RTX 50 cards. It did the same eight coding jobs in a third of the time.</p>
+    <div class="sheet" id="sheet-basalt" data-in></div>
+    <p data-in class="quiet wide">64K context. These jobs are larger than the six above: fix five bugs, add a feature across files, split a file into modules, and add an agent to a copy of Redline's own code, each one twice. Basalt needs an RTX 50 card with 16 GB and 32 GB of system memory.</p>
   </section>
 
   <section id="trt" data-wave=".1,.6,.34,.7,.32">

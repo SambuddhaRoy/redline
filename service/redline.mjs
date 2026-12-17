@@ -8,6 +8,7 @@ import { appendFileSync, statfsSync } from 'node:fs';
 import { cpus, totalmem } from 'node:os';
 import { join } from 'node:path';
 import { ENGINE_PORT, HOME, LOGS, PORT, gpu, modelSettings, saveModelSettings } from './config.mjs';
+import * as basalt from './basalt.mjs';
 import * as connect from './connect.mjs';
 import { entryFor } from './catalog.mjs';
 import { compact } from './compact.mjs';
@@ -37,7 +38,7 @@ function installOpencode() {
 
 const status = () => {
   const g = gpu(), disk = statfsSync(HOME);
-  return { version: VERSION, pc: { ram: totalmem(), disk_free: disk.bavail * disk.bsize, cpu: cpus()[0].model.trim() }, gpu: g, engine, llama, trt: trt.trt, opencode, downloads: [...downloads.values()].map(({ abort, ...d }) => d) };
+  return { version: VERSION, pc: { ram: totalmem(), disk_free: disk.bavail * disk.bsize, cpu: cpus()[0].model.trim() }, gpu: g, engine, llama, trt: trt.trt, basalt: basalt.basalt, opencode, downloads: [...downloads.values()].map(({ abort, ...d }) => d) };
 };
 
 const send = (res, code, body) => {
@@ -137,7 +138,7 @@ async function proxy(req, res, path, b) {
     let tail = '', first = 0;
     r.on('data', (c) => { first ||= Date.now(); tail = (tail + c).slice(-8192); });
     r.on('end', () => { // llama-server puts per-request timings in its last chunk
-      const m = tail.match(/"timings":(\{[^}]*\})/);
+      const m = tail.match(/"timings":\s*(\{[^}]*\})/);
       if (m) try { return record(JSON.parse(m[1])); } catch { /* cut mid-object */ }
       // TensorRT-LLM only reports token counts, so the speeds come from the clock: first token, then the rest
       const n = (k) => +(tail.match(new RegExp(`"${k}":\\s*(\\d+)`))?.[1] ?? 0);
@@ -158,21 +159,24 @@ const routes = {
   'GET /api/status': () => status(),
   // The app installs updates only when nothing would be cut off: no answer streaming, no recent use, no download
   'GET /api/idle': () => ({ idle: active === 0 && Date.now() - used > 10 * 60_000
-    && engine.state !== 'starting' && !llama.installing && !trt.trt.installing && ![...downloads.values()].some((d) => d.status === 'downloading') }),
+    && engine.state !== 'starting' && !llama.installing && !trt.trt.installing && !basalt.basalt.installing && ![...downloads.values()].some((d) => d.status === 'downloading') }),
   'GET /api/library': () => { const g = gpu(); return library().map((m) => ({ ...m, settings: modelSettings(m.id), fit: fit(m.bytes, g), speeds: speeds[m.id] ?? {}, loaded: engine.model === m.id })); },
   'DELETE /api/library/:id': async ({ id }) => { if (engine.model === id) await unload(); remove(id); connect.resync(); },
   'POST /api/load': ({ b }) => { load(b.id).catch(() => {}); return engine; }, // progress shows in /api/status
   'POST /api/unload': () => unload(),
   'GET /api/search': ({ q }) => search(q.get('q') ?? ''),
-  'GET /api/catalog': async () => ({ models: catalog(gpu()), trt: { ...trt.trt, blocker: trt.trt.installed ? null : await trt.blocker() } }),
+  'GET /api/catalog': async () => ({ models: catalog(gpu()), trt: { ...trt.trt, blocker: trt.trt.installed ? null : await trt.blocker() },
+    basalt: { ...basalt.basalt, blocker: basalt.basalt.installed ? null : basalt.blocker() } }),
   'POST /api/uninstall': async ({ b }) => { // see uninstall.mjs
     await unload();
-    if (b?.all) await trt.uninstall().catch((e) => console.log(e.message));
+    if (b?.all) for (const r of await Promise.allSettled([basalt.uninstall(), trt.uninstall()])) if (r.reason) console.log(r.reason.message);
     await connect.quit().catch((e) => console.log(e.message)); // last, so no sync connects them again
     setTimeout(() => process.exit(0), 300);
   },
   'POST /api/trt': () => { trt.install(); return trt.trt; },
   'DELETE /api/trt': async () => { if (library().find((m) => m.id === engine.model)?.engine === 'trt') await unload(); await trt.uninstall(); },
+  'POST /api/basalt': () => { basalt.install(); return basalt.basalt; },
+  'DELETE /api/basalt': async () => { if (library().find((m) => m.id === engine.model)?.engine === 'basalt') await unload(); await basalt.uninstall(); },
   'GET /api/quants': ({ q }) => quants(q.get('repo'), gpu()),
   'POST /api/downloads': async ({ b }) => { const { abort, ...j } = await download(b.repo, b.file, connect.resync, gpu()); return j; },
   'DELETE /api/downloads/:id': ({ id }) => cancel(id),

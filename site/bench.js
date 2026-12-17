@@ -1,4 +1,4 @@
-import { noCard, picks, race } from './facts.js';
+import { basalt, noCard, picks, race } from './facts.js';
 import { $, bring, el, fmt, table } from './page.js';
 
 // Redline next to stock. Writing and reading get a chart each, because their scales differ
@@ -14,4 +14,5 @@ for (const [key, title] of [['write', 'Writing'], ['read', 'Reading a prompt']])
 
 for (const k of ['llama', 'trt']) $(`sheet-${k}`).append(table(['Model', 'File', 'Context', 'Read', 'Written', 'Coding', 'All six took'],
   picks[k].map((m) => [m.name, m.quant, m.context, fmt(m.read), fmt(m.write), `${m.passed} of 6`, `${m.minutes} min`])));
+$('sheet-basalt').append(table(['Engine', 'Read', 'Written', 'Jobs done', 'All eight took'], basalt.map((m) => [m.on, fmt(m.read), fmt(m.write), `${m.passed} of 8`, `${m.minutes} min`])));
 $('sheet-cpu').append(table(['Runs on', 'Read', 'Written'], noCard.map((m) => [m.on, fmt(m.read), fmt(m.write)])));

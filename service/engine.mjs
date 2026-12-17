@@ -1,10 +1,11 @@
 // Runs one model at a time: llama-server with Redline's tuned flags (and installs its official Windows build: CUDA for
 // NVIDIA, Vulkan for everything else, which also runs on the processor alone), or
-// trtllm-serve in WSL (trt.mjs) for the models whose library entry says engine 'trt'.
+// trtllm-serve in WSL (trt.mjs) or Basalt (basalt.mjs) for the models whose library entry says engine 'trt' or 'basalt'.
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { freemem } from 'node:os';
 import { join } from 'node:path';
+import * as basalt from './basalt.mjs';
 import { entryFor, trtNeeds } from './catalog.mjs';
 import { ENGINE_PORT, GiB, LLAMA, LOGS, MiB, fetchTo, gpu, modelSettings, other } from './config.mjs';
 import { library } from './hub.mjs';
@@ -156,8 +157,11 @@ async function start(id, mine) {
   if (mine !== turn) return;
   const m = library().find((x) => x.id === id);
   if (!m) throw new Error(`No downloaded model '${id}'.`);
-  const isTrt = m.engine === 'trt';
-  if (isTrt ? !trt.trt.installed : !server()) throw new Error(isTrt ? "TensorRT isn't installed. Install it on the models screen." : 'llama.cpp is still installing.');
+  const isTrt = m.engine === 'trt', isBasalt = m.engine === 'basalt';
+  if (isTrt && !trt.trt.installed) throw new Error("TensorRT isn't installed. Install it on the models screen.");
+  if (isBasalt && !basalt.basalt.installed) throw new Error("Basalt isn't installed. Install it on the models screen.");
+  if (isBasalt && basalt.blocker()) throw new Error(`Basalt can't run. ${basalt.blocker()}`);
+  if (!isTrt && !isBasalt && !server()) throw new Error('llama.cpp is still installing.');
   const hadOne = !!proc;
   await stop();
   if (hadOne) await new Promise((r) => setTimeout(r, 1500)); // let the driver hand the old model's VRAM back
@@ -168,7 +172,7 @@ async function start(id, mine) {
     const need = trtNeeds(entryFor(m), s.context) / 2 ** 20;
     if (g && need > g.free_mib) throw new Error(`${m.id} needs ${(need / 1024).toFixed(1)} GB of free GPU memory at ${s.context / 1024}K context, and ${(g.free_mib / 1024).toFixed(1)} GB is free. Close other apps that use the GPU, or lower its context in settings.`);
   }
-  const p = isTrt ? trt.serve(m, entryFor(m).trt, s.context) : spawn(server(), flags(m, s, g), { windowsHide: true });
+  const p = isTrt ? trt.serve(m, entryFor(m).trt, s.context) : isBasalt ? basalt.serve(m, s.context) : spawn(server(), flags(m, s, g), { windowsHide: true });
   p.trt = isTrt;
   log.length = 0;
   appendFileSync(join(LOGS, 'engine.log'), `\n=== ${new Date().toISOString()} ${p.spawnargs.join(' ')}\n`);
@@ -189,7 +193,7 @@ async function start(id, mine) {
     if (proc !== p) return; // stopped on purpose
     proc = null;
     const why = log.filter((l) => /error|fail|out of memory/i.test(l)).slice(-6).join('\n') || log.slice(-6).join('\n');
-    Object.assign(engine, { state: 'error', error: `${isTrt ? 'TensorRT-LLM' : 'llama-server'} exited (${code}).\n${why}`, since: Date.now() });
+    Object.assign(engine, { state: 'error', error: `${isTrt ? 'TensorRT-LLM' : isBasalt ? 'Basalt' : 'llama-server'} exited (${code}).\n${why}`, since: Date.now() });
   });
   for (;;) { // ready when /health answers 200; loading a 28 GB model from disk takes a while
     const done = await Promise.race([exited.then(() => 'exit'), new Promise((r) => setTimeout(r, 1000))]);

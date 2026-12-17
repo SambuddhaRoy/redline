@@ -3,7 +3,7 @@
   import { update } from './updater.svelte.js';
   import Llama from './Llama.svelte';
   import Login from './Login.svelte';
-  import Trt from './Trt.svelte';
+  import AddOn from './AddOn.svelte';
 
   const s = $derived(app.status);
   const themes = [['system', 'auto'], ['light', 'light'], ['dark', 'dark']];
@@ -23,7 +23,7 @@
 
   <section>
     <h2>engines</h2>
-    <ul class="rows"><li><Llama update /></li><li><Trt remove /></li></ul>
+    <ul class="rows"><li><Llama update /></li><li><AddOn id="basalt" remove /></li><li><AddOn id="trt" remove /></li></ul>
   </section>
 
   <section>

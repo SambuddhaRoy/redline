@@ -1,8 +1,9 @@
-// Models: the local library, Hugging Face search, and downloads. GGUF only; llama.cpp runs them.
+// Models: the local library, Hugging Face search, and downloads. Search finds GGUFs, for llama.cpp; the other engines' models come from the catalog.
 import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, rmSync, writeFileSync } from 'node:fs';
 import { totalmem } from 'node:os';
 import { join } from 'node:path';
 import { CATALOG, entryFor, trtContext } from './catalog.mjs';
+import { lacks } from './basalt.mjs';
 import { GiB, MODELS, fetchTo } from './config.mjs';
 
 const HF = 'https://huggingface.co';
@@ -144,16 +145,23 @@ async function trtPlan(c, g) {
     context: Math.min(c.context, most), context_max: most, tools: true }) };
 }
 
-/** file: a GGUF in the repo. Without one, repo must be a TensorRT pick from the catalog. */
+async function basaltPlan(c) { // one file with everything in it: weights, tokenizer, drafter and vision
+  const { sha, sizes } = await repoInfo(c.repo);
+  if (!(c.file in sizes)) throw new Error(`${c.file} isn't in ${c.repo}.`);
+  return { id: modelId(c.repo), parts: [{ repo: c.repo, sha, file: c.file, bytes: sizes[c.file] }], describe: () => ({ engine: 'basalt', file: c.file, sha, quant: c.quant,
+    bytes: sizes[c.file], draft: null, mmproj: c.file, spec: null, context: c.context, context_max: c.context_max, tools: true }) };
+}
+
+/** file: a GGUF in the repo. Without one, repo must be a TensorRT or Basalt pick from the catalog. */
 export async function download(repo, file, onDone = () => {}, g = null) {
-  const c = file ? null : CATALOG.find((x) => x.engine === 'trt' && x.repo === repo);
+  const c = file ? null : CATALOG.find((x) => x.engine !== 'llama' && x.repo === repo);
   if (!file && !c) throw new Error('Pick a file to download.');
   const id = modelId(file ?? repo);
   if (downloads.get(id)?.status === 'downloading') return downloads.get(id);
   const job = { id, repo, file, bytes: 0, done: 0, status: 'downloading', error: null, abort: new AbortController() };
   downloads.set(id, job); // before the lookup: a second click must find it
   let plan;
-  try { plan = file ? await ggufPlan(repo, file) : await trtPlan(c, g); } catch (e) { downloads.delete(id); throw e; }
+  try { plan = file ? await ggufPlan(repo, file) : c.engine === 'trt' ? await trtPlan(c, g) : await basaltPlan(c); } catch (e) { downloads.delete(id); throw e; }
   const { parts, describe } = plan;
   job.bytes = parts.reduce((n, p) => n + p.bytes, 0);
   (async () => {
@@ -174,11 +182,12 @@ export function catalog(g) {
   const cc = g?.cc ?? 0;
   const have = new Set(library().map((m) => m.id));
   const vram = g && !g.shared ? Math.round(g.total_mib / 1024) : 0;
-  return CATALOG.map(({ files, trt, tune, draft, ...c }) => {
+  return CATALOG.map(({ files, trt, basalt, tune, draft, ...c }) => {
     if (c.engine === 'llama') {
       const f = files.find((x) => x.vram <= vram) ?? files.at(-1);
       return { ...c, id: modelId(f.file), file: f.file, quant: quantOf(f.file), bytes: f.bytes, context: f.context, fit: fit(f.bytes, g), downloaded: have.has(modelId(f.file)) };
     }
+    if (c.engine === 'basalt') return { ...c, id: modelId(c.repo), file: null, fit: lacks({ basalt }, g) ?? 'partial', downloaded: have.has(modelId(c.repo)) };
     const most = cc >= trt.cc ? trtContext({ ...c, trt }, g) : 0;
     return { ...c, id: modelId(c.repo), file: null, context: Math.min(c.context, most), fit: most ? 'gpu' : cc < trt.cc ? `needs an RTX ${trt.cc >= 12 ? '50' : '30'}-series card${trt.cc >= 12 ? '' : ' or newer'}` : 'too big', downloaded: have.has(modelId(c.repo)) };
   });

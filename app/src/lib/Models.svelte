@@ -5,9 +5,9 @@
   import Download from './Download.svelte';
   import Llama from './Llama.svelte';
   import ModelSettings from './ModelSettings.svelte';
-  import Trt from './Trt.svelte';
+  import AddOn from './AddOn.svelte';
 
-  let tab = $state('picks'); // picks | trt | search
+  let tab = $state('picks'); // picks | basalt | trt | search
   let opened = $state(null); // model id whose settings are open
   let query = $state('');
   let results = $state(null), searching = $state(false);
@@ -17,9 +17,10 @@
   const free = $derived(app.status?.pc?.disk_free ?? Infinity);
   const downloads = $derived((app.status?.downloads ?? []).filter((d) => d.status !== 'done'));
   const busy = $derived(new Set(downloads.filter((d) => d.status === 'downloading').map((d) => d.id)));
-  const picks = $derived((app.picks?.models ?? []).filter((c) => c.engine === (tab === 'trt' ? 'trt' : 'llama')));
+  const picks = $derived((app.picks?.models ?? []).filter((c) => c.engine === (tab === 'picks' ? 'llama' : tab)));
   const best = $derived(suggest(app.picks?.models ?? [], free)[0]);
   const failed = $derived(engine?.state === 'error' ? app.library?.find((m) => m.id === engine.model) : null);
+  const engines = { trt: 'TensorRT · ', basalt: 'Basalt · ' };
   const K = (c) => `${Math.round(c / 1024)}K context`;
 
   async function find(e) {
@@ -37,7 +38,7 @@
     await act(async () => { const q = await api('/api/quants?repo=' + encodeURIComponent(r)); if (repo === r) quants = q; });
     if (app.error && repo === r) repo = null;
   }
-  const tabs = [['picks', 'picked for this PC'], ['trt', 'TensorRT'], ['search', 'search Hugging Face']];
+  const tabs = [['picks', 'picked for this PC'], ['basalt', 'Basalt'], ['trt', 'TensorRT'], ['search', 'search Hugging Face']];
 </script>
 
 {#snippet get(m, r = m)}
@@ -83,7 +84,7 @@
           <div class="row">
             <div class="what">
               <b class:accent={on}>{nameOf(m)}</b>
-              <span class="muted small">{m.engine === 'trt' ? 'TensorRT · ' : ''}{m.quant} · {gb(m.bytes)} · {K(m.settings.context)}{m.fit === 'gpu' ? '' : ` · ${fitText[m.fit] ?? m.fit}`}</span>
+              <span class="muted small">{engines[m.engine] ?? ''}{m.quant} · {gb(m.bytes)} · {K(m.settings.context)}{m.fit === 'gpu' ? '' : ` · ${fitText[m.fit] ?? m.fit}`}</span>
             </div>
             <button class="pill quiet" class:ink={opened === m.id} aria-expanded={opened === m.id} aria-label="Settings for {nameOf(m)} {m.quant}" onclick={() => (opened = opened === m.id ? null : m.id)}>settings</button>
             {#if on}<button class="pill quiet do" aria-label="Unload {nameOf(m)} {m.quant}" onclick={unload}>{engine.state === 'starting' ? 'cancel' : 'unload'}</button>
@@ -130,8 +131,8 @@
         {/each}
       </ul>
     {:else}
-      {#if tab === 'trt' && app.status?.trt && !app.status.trt.installed}<Trt />
-      {:else}<p class="muted small intro">{tab === 'trt' ? "These run on NVIDIA's own engine and must fit on the card whole." : 'The best model we found in each size, with settings we measured for it. Bigger models are smarter and slower.'}</p>{/if}
+      {#if tab !== 'picks' && app.status?.[tab] && !app.status[tab].installed}<AddOn id={tab} />
+      {:else}<p class="muted small intro">{tab === 'trt' ? "These run on NVIDIA's own engine and must fit on the card whole." : tab === 'basalt' ? 'For RTX 50 cards. Keep about 13 GB of system memory free for it: when memory runs short, it stops the answer it is on.' : 'The best model we found in each size, with settings we measured for it. Bigger models are smarter and slower.'}</p>{/if}
       <ul class="rows">
         {#each picks as c (c.id)}
           <li class="row" class:dim={!runs(c)}>
@@ -141,7 +142,7 @@
               <span class="small">{c.note}</span>
               <span class="muted small">{c.quant} · {gb(c.bytes)} · {fitText[c.fit] ?? c.fit} · {c.license}</span>
             </div>
-            {#if tab === 'picks' || app.status?.trt?.installed}{@render get(c)}{/if}
+            {#if tab === 'picks' || app.status?.[tab]?.installed}{@render get(c)}{/if}
           </li>
         {:else}<li class="muted small">{app.offline ? '' : 'Looking at this PC…'}</li>{/each}
       </ul>

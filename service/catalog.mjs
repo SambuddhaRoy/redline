@@ -58,6 +58,12 @@ export const CATALOG = [
     note: 'The same model as the llama.cpp 9B, on the engine that reads prompts fastest.', license: 'MIT',
     trt: { cc: 12, kv: 16384, kv_dtype: 'fp8', recurrent: true, think: true, args: ['--tool_parser', 'qwen3_coder', '--reasoning_parser', 'qwen3_5'] },
     tune: { sampling: { temperature: 0.6, top_p: 0.95, top_k: 20 } } },
+
+  // Basalt: RTX 50 only, and the file is its own format. vram and ram: the smallest card and PC it was tested on, in GB.
+  // Its Qwen4 pack read 3.4 times as fast as llama.cpp here, but ran system memory down to 2 GB at full speed, so it's left out.
+  { size: '25B', name: 'Inkling 2 Mini', engine: 'basalt', repo: 'jesdga/Inkling-2-Mini-Basalt', file: 'Inkling-2-Mini-NVFP4-MX8.basalt', quant: 'NVFP4', bytes: 19606374189, context: 65536, context_max: 131072,
+    note: 'The same model as the llama.cpp 25B. Reads and writes three times as fast.', license: 'Apache 2.0',
+    basalt: { vram: 16, ram: 32 }, tune: {} },
 ];
 
 export const entryFor = (m) => CATALOG.find((c) => c.repo === m.repo);

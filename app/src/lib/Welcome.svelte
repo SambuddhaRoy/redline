@@ -8,7 +8,7 @@
   import Llama from './Llama.svelte';
   import Login from './Login.svelte';
   import Phone from './Phone.svelte';
-  import Trt from './Trt.svelte';
+  import AddOn from './AddOn.svelte';
 
   const titles = ['redline', 'engine', 'first model', 'agents', 'phone', 'ready'];
   const step = $derived(Math.min(Number(app.welcome) || 0, titles.length - 1));
@@ -68,7 +68,7 @@
       <p class="lead">The engine is the program that runs a model. {s?.llama?.tag ? 'It\'s installed.' : 'It installs by itself, and you can go on while it does.'}</p>
       <ul class="rows">
         <li><Llama /></li>
-        {#if s?.trt?.installed || s?.trt?.installing || (app.picks && !app.picks.trt.blocker)}<li><Trt /></li>{/if}
+        {#each ['basalt', 'trt'] as id}{#if s?.[id]?.installed || s?.[id]?.installing || (app.picks && !app.picks[id].blocker)}<li><AddOn {id} /></li>{/if}{/each}
       </ul>
     {:else if step === 2}
       <p class="lead">{app.library?.length ? `You have ${app.library.length === 1 ? 'a model' : `${app.library.length} models`} already. Add one, or go on.` : 'Pick a model to start with. You can add others later.'}</p>
