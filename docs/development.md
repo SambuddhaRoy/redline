@@ -65,6 +65,7 @@ node service/redline.mjs          # the service alone
 node service/compact.test.mjs     # autocompact against a fake llama-server
 node service/connect.test.mjs     # connecting agents, in a throwaway home folder
 node service/catalog.test.mjs     # the picks against Hugging Face: do the files exist, and at these sizes
+node service/engine.test.mjs      # where a model goes on PCs with more or less memory
 cd app; npm run tauri dev         # the app, which starts its own service
 ```
 

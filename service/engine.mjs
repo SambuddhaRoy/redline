@@ -6,7 +6,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileS
 import { freemem } from 'node:os';
 import { join } from 'node:path';
 import { entryFor, trtNeeds } from './catalog.mjs';
-import { ENGINE_PORT, GiB, LLAMA, LOGS, fetchTo, gpu, modelSettings, other } from './config.mjs';
+import { ENGINE_PORT, GiB, LLAMA, LOGS, MiB, fetchTo, gpu, modelSettings, other } from './config.mjs';
 import { library } from './hub.mjs';
 import * as trt from './trt.mjs';
 
@@ -42,8 +42,9 @@ async function findCard() {
   other.gpu = cards.sort((a, b) => a.shared - b.shared || b.total_mib - a.total_mib)[0];
 }
 
-/** At start: the engine if it's missing or the PC got an NVIDIA card since, and a look at the card. */
-export const prepare = () => (!llama.tag || (llama.kind === 'vulkan' && cuda()) ? installLlama() : findCard());
+const outdated = () => parseInt(llama.tag.slice(1)) < 13267; // the expert cache was measured on b13267
+/** At start: the engine if it's missing, too old or the PC got an NVIDIA card since, and a look at the card. */
+export const prepare = () => (!llama.tag || outdated() || (llama.kind === 'vulkan' && cuda()) ? installLlama() : findCard());
 
 /** The newest ggml-org release that has the build this PC needs. CUDA comes with a second zip, its runtime DLLs. */
 export async function installLlama() {
@@ -81,6 +82,38 @@ export async function installLlama() {
   }
 }
 
+/** Where the weights go, from what's free right now (MiB). Measured in docs/speed.md, "Models bigger than the card". */
+export function placement(m, t, s, g, free = freemem() / MiB) {
+  const vram = g && !g.shared ? g.free_mib : 0;
+  // --cache-ram: earlier conversations are kept in system memory, 8 GB by default, which is too much next to a big model
+  const keep = (used) => ['--cache-ram', String(Math.round(Math.min(8192, Math.max(1024, free - used - 5632))))];
+  // Experts that don't fit wait in system memory, and the card keeps the busiest ones in a cache and does all the maths.
+  // As few layers wait as leave a cache of 40% of them: 30-50% was fastest, 20% still beat --fit by half. 1.5 GiB of the
+  // card stays free for the desktop. Beyond the layers, 4 GiB of system memory goes to buffers, earlier prompts and
+  // snapshots to go back to (68 MiB each; llama.cpp keeps 32, which took 2.2 GiB), and 3 GiB stays free.
+  // Batches of 2048 read prompts a third faster, but take 0.6 GB more of the card and weren't in the 144-task coding check.
+  if (t.moe && g?.cc && !/(^|\s)(-ngl|-ot|-cmoe|-ncmoe|--fit|--(n-)?cpu-moe|--n-gpu-layers|--override-tensor)\b/.test(s.extra)) {
+    const { layers, base, per_64k } = t.moe;
+    let cache = vram - 1536 - base - per_64k * s.context / 65536 - layers.reduce((a, b) => a + b), waiting = 0, best = null;
+    const fits = cache >= 0;
+    for (const [i, mib] of layers.entries()) {
+      waiting += mib;
+      cache += mib;
+      if (fits || waiting + 7168 > free) break;
+      if (cache >= waiting * 0.2) best = ['-ub', '1024', '-b', '2048', '--fit', 'off', '-ngl', '99', '--n-cpu-moe', String(i + 1),
+        '--moe-cache-mib', String(Math.floor(cache)), '--load-mode', 'none', '--ctx-checkpoints', '8', ...keep(waiting)];
+      if (cache >= waiting * 0.4) break;
+    }
+    if (best) return best;
+  }
+  // No -ngl/-ot: --fit measures the real buffers and offloads from the back, which beat a static plan.
+  // Without mmap, CPU-side weights are repacked for the CPU kernels: Inkling prefill 308 -> 2,163 tok/s. That part has to
+  // stay in memory, and when RAM runs short it gets paged to disk (decode 45 -> 17 tok/s), while mmap'd weights are just
+  // re-read (49 tok/s). So: no mmap only with room for what the card can't take.
+  const waiting = Math.max(0, m.bytes / MiB - (t.on_disk ?? 0) - Math.max(0, vram - 3072));
+  return ['-ub', String(t.ub ?? 1024), '-b', String(Math.max(2048, t.ub ?? 0)), ...(waiting + 4096 < free ? ['--load-mode', 'none'] : []), ...keep(waiting)];
+}
+
 function flags(m, s, g) {
   const t = entryFor(m)?.tune ?? {}; // what was measured for this model, where it differs from the general settings
   const [ctk, ctv] = t.kv ?? ['q8_0', 'q8_0'];
@@ -89,13 +122,8 @@ function flags(m, s, g) {
     // Measured natively against bare llama-server (docs/speed.md), one change at a time. q8 KV: Inkling 757 -> 945 prefill,
     // 43 -> 52 decode. ub 1024: +25-50% prefill; 2048 costs Inkling a fifth of its decode. Default fit target (1 GiB):
     // at 256 MiB the Windows driver spills VRAM into shared memory and Qwen4 falls to 135/24 tok/s.
-    // No -ngl/-ot: --fit measures the real buffers and offloads from the back, which beat a static plan.
-    '-ctk', ctk, '-ctv', ctv, '-ub', String(t.ub ?? 1024), '-b', String(Math.max(2048, t.ub ?? 0)),
+    '-ctk', ctk, '-ctv', ctv, ...placement(m, outdated() ? { ...t, moe: null } : t, s, g),
     '-np', '1']; // one slot gets the whole window; OpenCode's parallel calls overflowed 4 slots sharing it
-  // Without mmap, CPU-side weights are repacked for the CPU kernels: Inkling prefill 308 -> 2,163 tok/s. On Windows that
-  // mode also commits a host copy of the whole file, and when RAM runs short the experts get paged to disk (decode
-  // 45 -> 17 tok/s), while mmap'd ones are just re-read (49 tok/s). So: no mmap only with room for the whole model.
-  if (m.bytes + 4 * GiB < freemem()) a.push('--load-mode', 'none');
   // A model's own MTP head pays even with experts in RAM: Qwen4 decode 85 -> 92.5 tok/s at 2 drafts (3: 90), for a
   // quarter of its prefill, which agent turns mostly skip thanks to the prompt cache. A separate drafter only when the
   // whole model is on the GPU: with experts in RAM, verifying drafts drags more of them across (Inkling: 24 vs 31).

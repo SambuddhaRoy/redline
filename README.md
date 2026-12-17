@@ -26,8 +26,8 @@ The same model file in stock llama.cpp and in Redline, in tokens a second:
 | Model | Stock, read / written | Redline, read / written |
 |---|---|---|
 | Ornith 1.5 9B | 4,876 / 89.8 | 4,736 / **205.5** |
-| Inkling 2 Mini, 16.4 GB | 580 / 35.1 | **1,304 / 48.2** |
-| Qwen4 35B-A3B, 26.8 GB | 1,257 / 73.6 | **1,792 / 84.7** |
+| Inkling 2 Mini, 16.4 GB | 580 / 35.1 | **2,109 / 48.2** |
+| Qwen4 35B-A3B, 26.8 GB | 1,257 / 73.6 | **1,724 / 161.8** |
 
 Measured on an RTX 5070 Ti 16 GB, a Ryzen 7 9700X and 32 GB of DDR5-5600. Your results will vary with your hardware. [docs/speed.md](docs/speed.md) has every model, the settings and what each one changed.
 

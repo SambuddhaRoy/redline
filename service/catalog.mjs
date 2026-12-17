@@ -4,13 +4,16 @@ import { GiB } from './config.mjs';
 
 // files: best first; `vram` is the smallest card (GB) it's meant for. draft: a drafter that lives in another repo.
 // tune.draft_n: tokens drafted at a time, where 2 isn't the fastest.
+// tune.on_disk: MiB of the file llama.cpp reads from disk as needed. tune.moe turns on the expert cache (engine.mjs, placement):
+// MiB of experts in each layer of that file, and of everything else on the card: `base` plus `per_64k` for each 64K of context.
 // tune.sampling fills in what a request leaves out. tune.kv is the KV cache type for keys and values.
 export const CATALOG = [
   { size: '2B', name: 'LFM3 1.7B', engine: 'llama', repo: 'LiquidAI/LFM3-1.7B-GGUF',
     files: [{ vram: 4, file: 'LFM3-1.7B-Q8_0.gguf', bytes: 1846238496, context: 131072 }],
     note: 'Very fast. Good for quick edits and simple tool calls, not for long jobs on its own.',
     license: 'LFM license: free unless your company makes over $10M a year',
-    tune: { kv: ['f16', 'f16'] } }, // q8 saves 0.3 GB and costs 8% of its writing speed
+    draft: { repo: 'rasyosef/LFM3-1.7B-DSpark-GGUF', file: 'LFM3-1.7B-DSpark-Q8_0.gguf', spec: 'draft-dspark' }, // 285 -> 383 tok/s
+    tune: { draft_n: 4, kv: ['f16', 'f16'] } }, // q8 saves 0.3 GB and costs 8% of its writing speed
   // Nanbeige 4.3 3B scores higher in public tests. Here it passed 5 of 6 coding tasks to Spark's 6 and took five times as
   // long, and Spark has room for twice the context.
   { size: '4B', name: 'Spark X2.6 4B', engine: 'llama', repo: 'XHToken/Spark-X2.6-4B-GGUF',
@@ -36,7 +39,8 @@ export const CATALOG = [
   { size: '35B', name: 'Qwen4 35B-A3B', engine: 'llama', repo: 'unsloth/Qwen4-35B-A3B-GGUF',
     files: [{ vram: 12, file: 'UD-IQ3_XXS/Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf', bytes: 28735222048, context: 65536 }],
     note: 'The strongest coder here, and fast for its size. Needs 32 GB of system memory. Reads images.', license: 'Apache 2.0',
-    tune: { sampling: { min_p: 0 } } },
+    tune: { on_disk: 10986, sampling: { min_p: 0 },
+      moe: { layers: [...Array(24).fill(306), ...Array(8).fill(416), ...Array(8).fill(356)], base: 3550, per_64k: 1200 } } },
 
   // TensorRT-LLM: the whole model and its context must fit in VRAM. cc: oldest GPU generation (12 = RTX 50, 8.9 = RTX 40).
   // kv: bytes of cache per token. think: the parser expects thinking, but the template only does it when asked.
