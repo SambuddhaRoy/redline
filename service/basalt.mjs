@@ -3,12 +3,12 @@
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createReadStream, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { totalmem } from 'node:os';
+import { freemem, totalmem } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { rm } from 'node:fs/promises';
 import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
-import { ENGINE_PORT, GiB, HOME, LLAMA, fetchTo, gpu } from './config.mjs';
+import { ENGINE_PORT, GiB, MiB, HOME, LLAMA, fetchTo, gpu } from './config.mjs';
 
 const DIR = join(HOME, 'basalt'), APP = join(DIR, 'basalt-v0.8.0-windows-x64'), DONE = join(DIR, 'installed.json');
 const ZIPS = [
@@ -82,13 +82,28 @@ export async function uninstall() {
   await rm(DIR, { recursive: true, force: true, maxRetries: 12, retryDelay: 100 }); // Windows holds a stopped engine's files for a moment
 }
 
+/**
+ * How Inkling fits right now. What the card can't hold is locked in system memory, whatever ram-reserve-mib says, and
+ * below that reserve Basalt stops every answer. So this predicts the memory left after loading, from 12 measured loads
+ * (12 and 15 GB of the card free, 16K to 128K). Returns the settings to use, or { short }: the GB to free first.
+ */
+export function memoryPlan(context, g = gpu(), free = freemem()) {
+  const onCard = Math.max(0, Math.min(17, g.free_mib / 1024 - 4.85 - context * 20 / MiB)); // 20 KB of cache a token
+  const left = free / GiB - (17 - onCard) - 2.1; // its own buffers: 1.4 when loaded, 0.7 more in a long conversation
+  if (left >= 3.2) return { 'ram-reserve-mib': 3072 }; // finished every test with the desktop open
+  if (left >= 2) return { 'ram-reserve-mib': 2048, 'vram-reserve-mib': 512 }; // moves another 0.4 GB to the card
+  return { short: 2 - left };
+}
+
 /** The process that serves model `m` (a library entry) on ENGINE_PORT. */
 export function serve(m, context) {
+  const { short, ...memory } = memoryPlan(context);
+  if (short) throw new Error(`${m.id} needs ${(Math.ceil(short * 10) / 10).toFixed(1)} GB more free memory at ${context / 1024}K context. Close some apps, browsers first, or lower its context in settings.`);
   const cfg = join(DIR, 'serve.json');
   writeFileSync(cfg, JSON.stringify({ version: 2,
-    // Below ram-reserve-mib of free memory it ends requests to protect the PC. 3 GiB finished every test with the desktop
-    // open; its own 2 GiB left too little for Windows, and 4 GiB stopped a request. int8: what its speeds were measured with.
-    models: [{ model: join(m.dir, m.file), alias: m.id, gpu: 0, kv: 'int8', 'max-context': context, 'ram-reserve-mib': 3072, ...(m.mmproj && { vision: 'dynamic' }) }],
+    // int8: what its speeds were measured with
+    // fit-max-tokens: an answer allowance past the end of the window is shortened, as llama.cpp does, not refused
+    models: [{ model: join(m.dir, m.file), alias: m.id, gpu: 0, kv: 'int8', 'max-context': context, 'fit-max-tokens': true, ...memory, ...(m.mmproj && { vision: 'dynamic' }) }],
     server: { host: '127.0.0.1', port: ENGINE_PORT, 'health-loading': 503 } }, null, 1));
   return spawn(join(APP, '.venv', 'Scripts', 'python.exe'), ['-u', '-m', 'serve.server', '--engine-bin', join(APP, 'bin', 'basalt.exe'), '--config', cfg],
     { cwd: APP, env: env(), windowsHide: true });

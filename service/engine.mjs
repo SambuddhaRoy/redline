@@ -165,8 +165,10 @@ async function start(id, mine) {
   const hadOne = !!proc;
   await stop();
   if (hadOne) await new Promise((r) => setTimeout(r, 1500)); // let the driver hand the old model's VRAM back
-  if (mine !== turn) return;
   const s = modelSettings(id);
+  // Windows takes a few seconds to hand back the 10 GB a stopped model had locked, so don't call it short too early
+  for (let i = 0; isBasalt && i < 16 && mine === turn && basalt.memoryPlan(s.context).short; i++) await new Promise((r) => setTimeout(r, 500));
+  if (mine !== turn) return;
   const g = gpu();
   if (isTrt) { // it can't spill into system memory, and dies minutes into loading when short, so say it now
     const need = trtNeeds(entryFor(m), s.context) / 2 ** 20;

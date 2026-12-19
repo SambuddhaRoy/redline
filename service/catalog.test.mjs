@@ -1,7 +1,7 @@
 // node service/catalog.test.mjs  (needs the network): every pick still exists with the size we list, and fits the cards we say it does
 import assert from 'node:assert/strict';
 import { CATALOG, trtContext } from './catalog.mjs';
-import { lacks } from './basalt.mjs';
+import { lacks, memoryPlan } from './basalt.mjs';
 import { GiB } from './config.mjs';
 
 const card = (gb) => ({ total_mib: gb * 1024 - 80 }); // drivers report a little under the round number
@@ -35,3 +35,9 @@ assert.match(lacks(b, rtx50(12), 64 * GiB), /16 GB/);
 assert.match(lacks(b, rtx50(16), 16 * GiB), /system memory/);
 assert.match(lacks(b, { ...card(24), cc: 8.9 }, 64 * GiB), /RTX 50/);
 assert.match(lacks(b, null, 64 * GiB), /RTX 50/);
+// measured: with 12.3 GB of the card and 14.1 GB of memory free, 64K ends in stopped answers; 14.8 and 15.6 is comfortable
+const left = (card, ram, k) => memoryPlan(k * 1024, { free_mib: card * 1024 }, ram * GiB);
+assert.equal(left(14.8, 15.6, 64)['ram-reserve-mib'], 3072);
+assert.equal(left(12.3, 14.1, 16)['ram-reserve-mib'], 2048);
+assert(left(12.3, 14.1, 64).short > 0 && left(12.3, 14.1, 64).short < 1.5);
+assert(left(12.3, 14.1, 128).short > 0 && left(12.3, 10, 64).short > 3);

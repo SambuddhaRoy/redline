@@ -132,7 +132,7 @@
       </ul>
     {:else}
       {#if tab !== 'picks' && app.status?.[tab] && !app.status[tab].installed}<AddOn id={tab} />
-      {:else}<p class="muted small intro">{tab === 'trt' ? "These run on NVIDIA's own engine and must fit on the card whole." : tab === 'basalt' ? 'For RTX 50 cards. Keep about 13 GB of system memory free for it: when memory runs short, it stops the answer it is on.' : 'The best model we found in each size, with settings we measured for it. Bigger models are smarter and slower.'}</p>{/if}
+      {:else}<p class="muted small intro">{tab === 'trt' ? "These run on NVIDIA's own engine and must fit on the card whole." : tab === 'basalt' ? 'For RTX 50 cards. It needs 13 to 15 GB of free system memory, and Redline tells you before loading if there is less.' : 'The best model we found in each size, with settings we measured for it. Bigger models are smarter and slower.'}</p>{/if}
       <ul class="rows">
         {#each picks as c (c.id)}
           <li class="row" class:dim={!runs(c)}>

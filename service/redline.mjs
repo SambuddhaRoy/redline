@@ -17,7 +17,7 @@ import { cancel, catalog, download, downloads, fit, library, quants, remove, sea
 import { phoneInfo, startPhone } from './phone.mjs';
 import * as trt from './trt.mjs';
 
-const VERSION = '1.1.0';
+const VERSION = '1.1.1';
 let active = 0, used = 0; // /v1 requests in flight, and when the last one ended
 // The desktop app's webview, and Vite while working on its UI. Other web pages get no access: a page in your
 // browser could otherwise delete models or rewrite your OpenCode config.

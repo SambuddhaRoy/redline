@@ -21,7 +21,8 @@ At 128K context a conversation grew to 117,000 tokens. Each turn started within 
 ## Limits
 
 - It runs one model for now, from a file of its own format. The GGUF of the same model doesn't work with it, so having both takes 36 GB.
-- Memory is tight on a 32 GB PC. About 10 GB of the model waits in system memory. When less than 3 GB stays free, Basalt ends the answer it is on to protect the PC. Closing other apps before loading helps.
+- Memory is tight on a 32 GB PC. The card holds what fits and the rest of the model, 8 to 11 GB, is locked in system memory. At 64K that takes 13 GB of free memory when the desktop uses 1 GB of the card, and 15 GB when it uses 4. Redline works this out before loading and says how much to free up. A smaller context needs less.
+- If other apps take the memory while it works, Basalt stops the answer with "RAM low". Close something and ask again.
 - Windows' Smart App Control blocks it, because the program isn't signed. Redline checks that during setup and says so.
 - In one run the model repeated a command the agent had refused 237 times before it moved on. It still finished the job.
 - The first answer after loading is slower, about half speed on a long prompt.
