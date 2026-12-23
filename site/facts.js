@@ -17,9 +17,12 @@ export const picks = {
     { size: '25B', name: 'Inkling 2 Mini', note: 'Careful reasoning. Partly in system memory', read: 2109, write: 48.2, quant: 'Q4_K_XL', context: '64K', passed: 6, minutes: 5.5 },
     { size: '35B', name: 'Qwen4 35B-A3B', note: 'The strongest coder here. Partly in system memory', read: 1724, write: 161.8, quant: 'IQ3_XXS', context: '64K', passed: 6, minutes: 5 },
   ],
-  // coding: eight larger jobs through OpenCode, not the six small ones (docs/basalt.md)
+  // tasks: functions with hidden checks, not the six small jobs of the others (docs/basalt.md). Inkling was measured on Basalt 0.8.0
   basalt: [
-    { size: '25B', name: 'Inkling 2 Mini', note: 'Three times the speed of the same model on llama.cpp', read: 7136, write: 150.3, quant: 'NVFP4', context: '64K' },
+    { size: '35B', name: 'Qwen4 35B-A3B', note: 'The fastest writer on Basalt. Partly in system memory', read: 5947, write: 273.1, quant: 'STQ 3-bit', context: '64K', tasks: '63 of 72' },
+    { size: '30B', name: 'Muse Glimmer 1.5 30B', note: 'Codes well, writes slowly. Fits on the card whole', read: 2395, write: 66.1, quant: 'STQ 2.5-bit', context: '64K', tasks: '24 of 24' },
+    { size: '26B', name: 'Gemma 4 26B-A4B', note: 'Partly in system memory', read: 6822, write: 140.4, quant: 'NVFP4', context: '64K', tasks: '21 of 24' },
+    { size: '25B', name: 'Inkling 2 Mini', note: 'Three times the speed of the same model on llama.cpp', read: 7136, write: 150.3, quant: 'NVFP4', context: '64K', tasks: '72 of 72' },
   ],
   trt: [
     { size: '2B', name: 'Qwen3.5 2B', note: 'Quick questions and single tool calls', read: 20601, write: 171.4, quant: 'BF16', context: '128K', passed: 1, minutes: 32 },

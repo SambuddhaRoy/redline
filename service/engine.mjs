@@ -43,6 +43,14 @@ async function findCard() {
   other.gpu = cards.sort((a, b) => a.shared - b.shared || b.total_mib - a.total_mib)[0];
 }
 
+/** Whether this llama.cpp can run an architecture: the names it knows are strings in its library. */
+const names = {};
+export function knows(arch) {
+  if (!llama.tag) return true; // the newest one is on its way
+  try { names[llama.tag] ??= readFileSync(join(LLAMA, llama.tag, 'llama.dll')); } catch { return true; }
+  return names[llama.tag].includes(`\0${arch}\0`);
+}
+
 const outdated = () => parseInt(llama.tag.slice(1)) < 13267; // the expert cache was measured on b13267
 /** At start: the engine if it's missing, too old or the PC got an NVIDIA card since, and a look at the card. */
 export const prepare = () => (!llama.tag || outdated() || (llama.kind === 'vulkan' && cuda()) ? installLlama() : findCard());
@@ -165,16 +173,16 @@ async function start(id, mine) {
   const hadOne = !!proc;
   await stop();
   if (hadOne) await new Promise((r) => setTimeout(r, 1500)); // let the driver hand the old model's VRAM back
-  const s = modelSettings(id);
+  const s = modelSettings(id), file = isBasalt && entryFor(m)?.files.find((f) => f.file === m.file);
   // Windows takes a few seconds to hand back the 10 GB a stopped model had locked, so don't call it short too early
-  for (let i = 0; isBasalt && i < 16 && mine === turn && basalt.memoryPlan(s.context).short; i++) await new Promise((r) => setTimeout(r, 500));
+  for (let i = 0; isBasalt && i < 16 && mine === turn && basalt.memoryPlan(file, s.context).short; i++) await new Promise((r) => setTimeout(r, 500));
   if (mine !== turn) return;
   const g = gpu();
   if (isTrt) { // it can't spill into system memory, and dies minutes into loading when short, so say it now
     const need = trtNeeds(entryFor(m), s.context) / 2 ** 20;
     if (g && need > g.free_mib) throw new Error(`${m.id} needs ${(need / 1024).toFixed(1)} GB of free GPU memory at ${s.context / 1024}K context, and ${(g.free_mib / 1024).toFixed(1)} GB is free. Close other apps that use the GPU, or lower its context in settings.`);
   }
-  const p = isTrt ? trt.serve(m, entryFor(m).trt, s.context) : isBasalt ? basalt.serve(m, s.context) : spawn(server(), flags(m, s, g), { windowsHide: true });
+  const p = isTrt ? trt.serve(m, entryFor(m).trt, s.context) : isBasalt ? basalt.serve(m, file, s.context) : spawn(server(), flags(m, s, g), { windowsHide: true });
   p.trt = isTrt;
   log.length = 0;
   appendFileSync(join(LOGS, 'engine.log'), `\n=== ${new Date().toISOString()} ${p.spawnargs.join(' ')}\n`);
@@ -186,6 +194,8 @@ async function start(id, mine) {
     log.push(...text.split(/\r?\n/).filter(Boolean));
     log.splice(0, log.length - 60);
     if (isTrt && text.includes(trt.FATAL) && proc === p) trt.stop(); // the exit handler below reports why
+    // Basalt's server stays up without its model and refuses every request
+    if (isBasalt && proc === p && (p.why ??= text.match(/did not load: (.+)/)?.[1])) try { execFileSync('taskkill', ['/PID', String(p.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }); } catch { /* already gone */ }
   };
   p.stdout.on('data', keep);
   p.stderr.on('data', keep);
@@ -195,7 +205,7 @@ async function start(id, mine) {
     if (proc !== p) return; // stopped on purpose
     proc = null;
     const why = log.filter((l) => /error|fail|out of memory/i.test(l)).slice(-6).join('\n') || log.slice(-6).join('\n');
-    Object.assign(engine, { state: 'error', error: `${isTrt ? 'TensorRT-LLM' : isBasalt ? 'Basalt' : 'llama-server'} exited (${code}).\n${why}`, since: Date.now() });
+    Object.assign(engine, { state: 'error', error: p.why ? `${m.id} didn't fit or didn't start. Close apps that use the graphics card, or lower its context in settings.\nBasalt says: ${p.why}` : `${isTrt ? 'TensorRT-LLM' : isBasalt ? 'Basalt' : 'llama-server'} exited (${code}).\n${why}`, since: Date.now() });
   });
   for (;;) { // ready when /health answers 200; loading a 28 GB model from disk takes a while
     const done = await Promise.race([exited.then(() => 'exit'), new Promise((r) => setTimeout(r, 1000))]);

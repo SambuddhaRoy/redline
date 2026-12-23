@@ -12,12 +12,12 @@ import * as basalt from './basalt.mjs';
 import * as connect from './connect.mjs';
 import { entryFor } from './catalog.mjs';
 import { compact } from './compact.mjs';
-import { engine, ensure, inflight, installLlama, llama, load, prepare, record, shutdown, speeds, unload } from './engine.mjs';
-import { cancel, catalog, download, downloads, fit, library, quants, remove, search } from './hub.mjs';
+import { engine, ensure, inflight, installLlama, knows, llama, load, prepare, record, shutdown, speeds, unload } from './engine.mjs';
+import { cancel, catalog, download, downloads, fit, library, quants, remove, search, trending } from './hub.mjs';
 import { phoneInfo, startPhone } from './phone.mjs';
 import * as trt from './trt.mjs';
 
-const VERSION = '1.1.1';
+const VERSION = '1.2.0';
 let active = 0, used = 0; // /v1 requests in flight, and when the last one ended
 // The desktop app's webview, and Vite while working on its UI. Other web pages get no access: a page in your
 // browser could otherwise delete models or rewrite your OpenCode config.
@@ -155,17 +155,19 @@ async function proxy(req, res, path, b) {
   up.end(data);
 }
 
+const busy = () => ['starting', 'ready'].includes(engine.state);
 const routes = {
   'GET /api/status': () => status(),
   // The app installs updates only when nothing would be cut off: no answer streaming, no recent use, no download
   'GET /api/idle': () => ({ idle: active === 0 && Date.now() - used > 10 * 60_000
     && engine.state !== 'starting' && !llama.installing && !trt.trt.installing && !basalt.basalt.installing && ![...downloads.values()].some((d) => d.status === 'downloading') }),
-  'GET /api/library': () => { const g = gpu(); return library().map((m) => ({ ...m, settings: modelSettings(m.id), fit: fit(m.bytes, g), speeds: speeds[m.id] ?? {}, loaded: engine.model === m.id })); },
+  'GET /api/library': () => { const g = gpu(); return library().map((m) => ({ ...m, base: entryFor(m)?.base, settings: modelSettings(m.id), fit: fit(m.bytes, g), speeds: speeds[m.id] ?? {}, loaded: engine.model === m.id })); },
   'DELETE /api/library/:id': async ({ id }) => { if (engine.model === id) await unload(); remove(id); connect.resync(); },
   'POST /api/load': ({ b }) => { load(b.id).catch(() => {}); return engine; }, // progress shows in /api/status
   'POST /api/unload': () => unload(),
-  'GET /api/search': ({ q }) => search(q.get('q') ?? ''),
-  'GET /api/catalog': async () => ({ models: catalog(gpu()), trt: { ...trt.trt, blocker: trt.trt.installed ? null : await trt.blocker() },
+  'GET /api/search': ({ q }) => search(q.get('q') ?? '', q.get('for')),
+  'GET /api/trending': () => trending(gpu(), knows, busy()),
+  'GET /api/catalog': async () => ({ models: catalog(gpu(), busy()), trt: { ...trt.trt, blocker: trt.trt.installed ? null : await trt.blocker() },
     basalt: { ...basalt.basalt, blocker: basalt.basalt.installed ? null : basalt.blocker() } }),
   'POST /api/uninstall': async ({ b }) => { // see uninstall.mjs
     await unload();
@@ -175,7 +177,11 @@ const routes = {
   },
   'POST /api/trt': () => { trt.install(); return trt.trt; },
   'DELETE /api/trt': async () => { if (library().find((m) => m.id === engine.model)?.engine === 'trt') await unload(); await trt.uninstall(); },
-  'POST /api/basalt': () => { basalt.install(); return basalt.basalt; },
+  'POST /api/basalt': async () => {
+    if (basalt.basalt.outdated && library().find((m) => m.id === engine.model)?.engine === 'basalt') await unload(); // its files are about to go
+    basalt.install();
+    return basalt.basalt;
+  },
   'DELETE /api/basalt': async () => { if (library().find((m) => m.id === engine.model)?.engine === 'basalt') await unload(); await basalt.uninstall(); },
   'GET /api/quants': ({ q }) => quants(q.get('repo'), gpu()),
   'POST /api/downloads': async ({ b }) => { const { abort, ...j } = await download(b.repo, b.file, connect.resync, gpu()); return j; },

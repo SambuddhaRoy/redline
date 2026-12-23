@@ -7,7 +7,7 @@
     trt: { name: 'TensorRT-LLM', time: ' This takes 10 to 30 minutes. You can keep using Redline.', where: 'Installed, in a Linux environment of its own.', frees: '18 GB',
       what: "Optional. NVIDIA's own engine reads long prompts faster than llama.cpp and runs a short list of models.", cost: 'Setting it up takes 18 GB and 10 to 30 minutes.' },
     basalt: { name: 'Basalt', time: '', where: 'Installed.', frees: '360 MB',
-      what: 'Optional. An engine for RTX 50 cards, much faster with models bigger than the card. It runs one model for now.', cost: 'Setting it up takes 360 MB and about a minute.' },
+      what: 'Optional. An engine for RTX 50 cards, which reads about three times as fast as llama.cpp and writes faster too.', cost: 'Setting it up takes 360 MB and about a minute.' },
   };
   const a = $derived(about[id]);
   let sure = $state(false), removing = $state(false);
@@ -28,14 +28,16 @@
       <p class="muted small">{engine.step ?? 'starting'}…{a.time}</p>
       <span class="bar" role="progressbar" aria-label={a.name} aria-valuenow={Math.round(engine.progress * 100)}><span style="width: {engine.progress * 100}%"></span></span>
     {:else if engine?.installed}
-      <p class="muted small">{a.where}{sure ? ` Removing it frees about ${a.frees}. Its models stay until you delete them.` : ''}</p>
+      {#if engine.error}<p class="error-text small">{engine.error}</p>{/if}
+      <p class="muted small">{a.where}{engine.outdated ? ' A newer version runs more models. The update takes about a minute.' : ''}{sure ? ` Removing it frees about ${a.frees}. Its models stay until you delete them.` : ''}</p>
     {:else}
       <p class="muted small">{a.what}
         {#if blocker}{blocker}{:else}{a.cost}{/if}</p>
       {#if engine?.error}<p class="error-text small">{engine.error}</p>{/if}
     {/if}
   </div>
-  {#if engine?.installed && remove}
+  {#if engine?.outdated && !engine.installing && !sure}<button class="pill quiet primary" onclick={() => act(() => api('/api/' + id, 'POST'))}>{engine.error ? 'try again' : 'update'}</button>{/if}
+  {#if engine?.installed && remove && !engine.installing}
     {#if sure}
       <button class="pill quiet" disabled={removing} onclick={() => (sure = false)}>keep</button>
       <button class="pill quiet danger" disabled={removing} onclick={drop}>{removing ? 'removing…' : 'remove it'}</button>

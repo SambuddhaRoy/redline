@@ -9,6 +9,7 @@ Redline is a Windows app that runs open models on your own PC, tuned to be fast,
 ## What it does
 
 - Suggests one model per size, from 2B to 35B, with settings measured for each. You can also search Hugging Face and run any GGUF.
+- Lists the models trending on Hugging Face, each with the best way to run it on your PC.
 - Runs models bigger than your graphics card. What doesn't fit goes in system memory.
 - Works with NVIDIA, AMD and Intel cards, or none.
 - Offers two more engines for NVIDIA cards: Basalt for RTX 50, and NVIDIA's own TensorRT-LLM for RTX 30 and newer.
@@ -27,7 +28,7 @@ The same model file in stock llama.cpp and in Redline, in tokens a second:
 | Inkling 2 Mini, 16.4 GB | 580 / 35.1 | **2,109 / 48.2** |
 | Qwen4 35B-A3B, 26.8 GB | 1,257 / 73.6 | **1,724 / 161.8** |
 
-On Basalt, the same Inkling reads 7,136 and writes 150.
+On Basalt, Inkling reads 7,136 and writes 150, and Qwen4 reads 5,947 and writes 273. Both use Basalt's own files, not the ones in the table.
 
 Measured on an RTX 5070 Ti 16 GB, a Ryzen 7 9700X and 32 GB of DDR5-5600. Your results will vary with your hardware. [docs/speed.md](docs/speed.md) has every model, the settings and what each one changed.
 
@@ -50,7 +51,7 @@ You need Windows 11. These are recommendations for the rest. With less card memo
 | 25B | 12 GB | 32 GB |
 | 35B | 16 GB | 32 GB |
 
-The two extra engines need an NVIDIA card: an RTX 30 or newer for TensorRT, an RTX 50 with 16 GB for Basalt's model.
+The two extra engines need an NVIDIA card: an RTX 30 or newer for TensorRT, an RTX 50 for Basalt.
 
 ## Agents
 

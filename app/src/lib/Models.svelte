@@ -7,9 +7,10 @@
   import ModelSettings from './ModelSettings.svelte';
   import AddOn from './AddOn.svelte';
 
-  let tab = $state('picks'); // picks | basalt | trt | search
+  let tab = $state('picks'); // picks | trending | basalt | trt | search
   let opened = $state(null); // model id whose settings are open
   let query = $state('');
+  let kind = $state('gguf'); // what the search looks for: 'gguf' or 'basalt'
   let results = $state(null), searching = $state(false);
   let repo = $state(null), quants = $state(null); // the search result that's open, and its files
 
@@ -20,6 +21,8 @@
   const picks = $derived((app.picks?.models ?? []).filter((c) => c.engine === (tab === 'picks' ? 'llama' : tab)));
   const best = $derived(suggest(app.picks?.models ?? [], free)[0]);
   const failed = $derived(engine?.state === 'error' ? app.library?.find((m) => m.id === engine.model) : null);
+  // the same model on llama.cpp, which needs less system memory: offered when Basalt has no room
+  const other = $derived(failed?.engine === 'basalt' ? app.library.find((m) => m.engine !== 'basalt' && m.engine !== 'trt' && m.base && m.base === failed.base) : null);
   const engines = { trt: 'TensorRT · ', basalt: 'Basalt · ' };
   const K = (c) => `${Math.round(c / 1024)}K context`;
 
@@ -28,7 +31,7 @@
     if (!query.trim()) return;
     repo = results = null;
     searching = true;
-    await act(async () => (results = await api('/api/search?q=' + encodeURIComponent(query.trim()))));
+    await act(async () => (results = await api(`/api/search?for=${kind}&q=${encodeURIComponent(query.trim())}`)));
     searching = false;
   }
   async function pick(r) {
@@ -38,7 +41,14 @@
     await act(async () => { const q = await api('/api/quants?repo=' + encodeURIComponent(r)); if (repo === r) quants = q; });
     if (app.error && repo === r) repo = null;
   }
-  const tabs = [['picks', 'picked for this PC'], ['basalt', 'Basalt'], ['trt', 'TensorRT'], ['search', 'search Hugging Face']];
+  const tabs = [['picks', 'picked for this PC'], ['trending', 'trending'], ['basalt', 'Basalt'], ['trt', 'TensorRT'], ['search', 'search Hugging Face']];
+  async function show(key) {
+    tab = key;
+    if (key === 'trending') await act(async () => (app.trending = await api('/api/trending')));
+  }
+  const on = { llama: 'llama.cpp', basalt: 'Basalt', trt: 'TensorRT' };
+  const how = (c) => [c.quant, gb(c.bytes), fitText[c.fit] ?? c.fit];
+  const date = (d) => new Date(d).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
 </script>
 
 {#snippet get(m, r = m)}
@@ -46,6 +56,10 @@
   {:else if busy.has(m.id)}<span class="muted small">downloading</span>
   {:else if !room(m, free)}<span class="muted small">not enough disk space</span>
   {:else if runs(m)}<button class="pill quiet primary" aria-label="Download {r.name ?? r.repo} {m.quant}" onclick={() => download({ repo: r.repo, file: m.file })}>download</button>{/if}
+{/snippet}
+
+{#snippet now(c)}
+  {#if c.short && runs(c)}<span class="error-text small">Right now it needs {(Math.ceil(c.short * 10) / 10).toFixed(1)} GB more free {c.of === 'card' ? 'memory on the card' : 'system memory'}.</span>{/if}
 {/snippet}
 
 <main class="page">
@@ -59,7 +73,8 @@
         <div><b class="error-text">{failed ? nameOf(failed) : engine.model} didn't load</b></div>
         {#if failed}<button class="pill quiet" onclick={() => (opened = failed.id)}>settings</button>{/if}
         <button class="pill quiet" onclick={unload}>dismiss</button>
-        {#if failed}<button class="pill quiet primary" onclick={() => load(failed.id)}>try again</button>{/if}
+        {#if other}<button class="pill quiet primary" onclick={() => load(other.id)}>use llama.cpp instead</button>{/if}
+        {#if failed}<button class="pill quiet" class:primary={!other} onclick={() => load(failed.id)}>try again</button>{/if}
       </div>
       <pre>{engine.error}</pre>
     </section>
@@ -99,16 +114,21 @@
   <section>
     <h2>get more</h2>
     <div class="segmented tabs" role="group" aria-label="Where from">
-      {#each tabs as [key, label]}<button aria-pressed={tab === key} onclick={() => (tab = key)}>{label}</button>{/each}
+      {#each tabs as [key, label]}<button aria-pressed={tab === key} onclick={() => show(key)}>{label}</button>{/each}
     </div>
 
     {#if tab === 'search'}
       <form onsubmit={find}>
-        <input class="field" type="search" placeholder="qwen, gemma, gpt-oss" bind:value={query} aria-label="Search GGUF models on Hugging Face" />
+        <input class="field" type="search" placeholder="qwen, gemma, gpt-oss" bind:value={query} aria-label="Search models on Hugging Face" />
+        {#if app.status?.basalt?.installed}
+          <div class="segmented" role="group" aria-label="For which engine">
+            {#each [['gguf', 'llama.cpp'], ['basalt', 'Basalt']] as [k, label]}<button type="button" aria-pressed={kind === k} onclick={(e) => { kind = k; find(e); }}>{label}</button>{/each}
+          </div>
+        {/if}
         <button class="pill primary" disabled={searching}>search</button>
       </form>
       {#if searching}<p class="muted" role="status">Searching…</p>
-      {:else if results?.length === 0}<p class="muted" role="status">No GGUF models match.</p>{/if}
+      {:else if results?.length === 0}<p class="muted" role="status">No models match.</p>{/if}
       <ul class="rows">
         {#each results ?? [] as r (r.repo)}
           <li>
@@ -117,7 +137,7 @@
             </button>
             {#if repo === r.repo}
               <div class="quants" transition:slide={{ duration: 200 }}>
-                {#if !quants}<p class="muted small">Reading the file list…</p>{:else if !quants.length}<p class="muted small">No GGUF files in this one.</p>{/if}
+                {#if !quants}<p class="muted small">Reading the file list…</p>{:else if !quants.length}<p class="muted small">No files in this one that Redline can run.</p>{/if}
                 {#each quants ?? [] as q (q.file)}
                   <div class="quant" class:dim={!runs(q)}>
                     <span class="q">{q.quant}</span>
@@ -130,9 +150,30 @@
           </li>
         {/each}
       </ul>
+    {:else if tab === 'trending'}
+      <p class="muted small intro">What people are trying on Hugging Face right now, from the last three months, with the best way to run each one on this PC.</p>
+      {#if !app.trending && !app.error}<p class="muted" role="status">Looking…</p>{/if}
+      <ul class="rows">
+        {#each app.trending ?? [] as t (t.base)}
+          {@const w = t.way}
+          <li class="row" class:dim={!w}>
+            <div class="what">
+              <b>{t.name}</b>
+              <span class="muted small">{t.maker} · {date(t.released)}</span>
+              {#if w}
+                <span class="small">{on[w.engine]}: {how(w).join(' · ')}{w.bits && w.bits < 4 ? w.bits < 3 ? '. Squeezed hard to fit, expect mistakes' : '. Squeezed to fit, a little less exact' : ''}</span>
+                {@render now(w)}
+              {:else}<span class="small">{t.why}</span>{/if}
+            </div>
+            {#if t.old}<span class="muted small">needs a newer llama.cpp</span>{#if !llama?.installing}<button class="pill quiet primary" onclick={() => act(() => api('/api/llama', 'POST'))}>update it</button>{/if}
+            {:else if w && w.engine !== 'llama' && !app.status?.[w.engine]?.installed}<button class="pill quiet primary" onclick={() => show(w.engine)}>set up {on[w.engine]}</button>
+            {:else if w}{@render get(w)}{/if}
+          </li>
+        {/each}
+      </ul>
     {:else}
-      {#if tab !== 'picks' && app.status?.[tab] && !app.status[tab].installed}<AddOn id={tab} />
-      {:else}<p class="muted small intro">{tab === 'trt' ? "These run on NVIDIA's own engine and must fit on the card whole." : tab === 'basalt' ? 'For RTX 50 cards. It needs 13 to 15 GB of free system memory, and Redline tells you before loading if there is less.' : 'The best model we found in each size, with settings we measured for it. Bigger models are smarter and slower.'}</p>{/if}
+      {#if tab !== 'picks' && app.status?.[tab] && (!app.status[tab].installed || app.status[tab].outdated)}<AddOn id={tab} />
+      {:else}<p class="muted small intro">{tab === 'trt' ? "These run on NVIDIA's own engine and must fit on the card whole." : tab === 'basalt' ? 'Every model Basalt runs, for RTX 50 cards. Copies made by other people are in the search.' : 'The best model we found in each size, with settings we measured for it. Bigger models are smarter and slower.'}</p>{/if}
       <ul class="rows">
         {#each picks as c (c.id)}
           <li class="row" class:dim={!runs(c)}>
@@ -140,7 +181,8 @@
             <div class="what">
               <b>{c.name}{#if c === best && !c.downloaded}<span class="accent small best">best for this PC</span>{/if}</b>
               <span class="small">{c.note}</span>
-              <span class="muted small">{c.quant} · {gb(c.bytes)} · {fitText[c.fit] ?? c.fit} · {c.license}</span>
+              <span class="muted small">{how(c).join(' · ')} · {c.license}{c.tested === false && runs(c) ? ' · not tested by us' : ''}</span>
+              {@render now(c)}
             </div>
             {#if tab === 'picks' || app.status?.[tab]?.installed}{@render get(c)}{/if}
           </li>

@@ -94,7 +94,7 @@ The TensorRT 2B answers questions and makes single tool calls correctly, but rep
 
 **Basalt**
 
-Inkling 2 Mini at 64K reads 7,136 tokens a second and writes 150.3. [How it compares](basalt.md).
+At 64K, Qwen4 35B-A3B in 3-bit reads 5,947 tokens a second and writes 273, and Inkling 2 Mini reads 7,136 and writes 150.3. [All the models we ran, and how they compare](basalt.md).
 
 What tuning changed, against `llama-server` with default settings on the same file:
 

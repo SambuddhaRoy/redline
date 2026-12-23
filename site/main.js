@@ -20,7 +20,7 @@ function choose(box, options, on) {
 // ---- picks
 const SAYS = {
   llama: 'Runs on any recent PC, with or without a graphics card. We tuned these six one setting at a time.',
-  basalt: 'An engine made for RTX 50 cards, for models bigger than the card. Redline installs it when you ask.',
+  basalt: 'An engine made for RTX 50 cards. It reads about three times as fast. Redline installs it when you ask, and lists every model it runs.',
   trt: 'NVIDIA\'s own engine, for RTX cards. Faster at reading long prompts. Redline installs it when you ask.',
 };
 choose($('engine-pick'), [['llama.cpp', 'llama'], ['Basalt', 'basalt'], ['TensorRT-LLM', 'trt']], (k) => {

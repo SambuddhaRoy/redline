@@ -43,10 +43,11 @@ Model ids are the file name without the quant's shard suffix, lowercased: `Inkli
 | `GET /api/status` | Engine state, graphics card, memory, llama.cpp build, downloads |
 | `GET /api/library`, `DELETE /api/library/:id` | Downloaded models with settings and fit |
 | `POST /api/load {"id"}`, `POST /api/unload` | |
-| `GET /api/search?q=`, `GET /api/quants?repo=` | Hugging Face search, a repo's quants with fit |
+| `GET /api/search?q=&for=`, `GET /api/quants?repo=` | Hugging Face search for GGUFs, or with `for=basalt` for Basalt's files; a repo's quants with fit |
 | `POST /api/downloads {"repo","file"}`, `DELETE /api/downloads/:id` | |
 | `PUT /api/settings/:id` | `context`, `spec`, `extra` |
 | `GET /api/catalog` | Redline's picks, and what this PC lacks for Basalt and TensorRT |
+| `GET /api/trending` | New models trending on Hugging Face, each with the file and engine that suit this PC |
 | `POST /api/llama` | Install or update llama.cpp |
 | `POST`/`DELETE /api/basalt`, `/api/trt` | Set up or remove Basalt or TensorRT |
 | `POST /api/opencode` | Install OpenCode with winget |

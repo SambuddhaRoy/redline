@@ -12,6 +12,7 @@ export const app = $state({
   offline: false,
   library: null, // GET /api/library
   picks: null, // GET /api/catalog
+  trending: null, // GET /api/trending, when the list is opened
   error: '', // why the last click did nothing
 });
 
@@ -77,4 +78,4 @@ export async function poll() {
 
 export const gb = (b) => (b < 2 ** 30 ? `${Math.round(b / 2 ** 20)} MB` : `${(b / 2 ** 30).toFixed(1)} GB`);
 export const nameOf = (m) => m.repo.split('/').pop().replace(/-GGUF$/i, '');
-export const fitText = { gpu: 'fits on the card', partial: 'partly in system memory, slower', ram: 'runs from system memory, slow', 'too big': 'too big for this PC' };
+export const fitText = { gpu: 'fits on the card', partial: 'partly in system memory', ram: 'runs from system memory, slow', 'too big': 'too big for this PC' };
