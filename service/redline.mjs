@@ -13,11 +13,11 @@ import * as connect from './connect.mjs';
 import { entryFor } from './catalog.mjs';
 import { compact } from './compact.mjs';
 import { engine, ensure, inflight, installLlama, knows, llama, load, prepare, record, shutdown, speeds, unload } from './engine.mjs';
-import { cancel, catalog, download, downloads, fit, library, quants, remove, search, trending } from './hub.mjs';
+import { cancel, catalog, download, downloads, fit, hears, library, quants, remove, search, trending } from './hub.mjs';
 import { phoneInfo, startPhone } from './phone.mjs';
 import * as trt from './trt.mjs';
 
-const VERSION = '1.2.0';
+const VERSION = '1.3.0';
 let active = 0, used = 0; // /v1 requests in flight, and when the last one ended
 // The desktop app's webview, and Vite while working on its UI. Other web pages get no access: a page in your
 // browser could otherwise delete models or rewrite your OpenCode config.
@@ -123,6 +123,8 @@ async function proxy(req, res, path, b) {
   const data = b && Buffer.from(JSON.stringify(b)), sent = Date.now();
   const up = httpRequest({ host: '127.0.0.1', port: ENGINE_PORT, path, method: req.method,
     headers: { 'Content-Type': 'application/json', ...(data && { 'Content-Length': data.length }) } }, async (r) => {
+    // The engine's own cross-origin headers would replace ours (llama-server's is empty), and the app's chat would be refused
+    for (const h of Object.keys(r.headers)) if (h.startsWith('access-control-')) delete r.headers[h];
     if (r.statusCode === 400 && b?.reasoning_effort && !effortLevels.has(b.model)) {
       let err = '';
       for await (const c of r) err += c;
@@ -161,7 +163,7 @@ const routes = {
   // The app installs updates only when nothing would be cut off: no answer streaming, no recent use, no download
   'GET /api/idle': () => ({ idle: active === 0 && Date.now() - used > 10 * 60_000
     && engine.state !== 'starting' && !llama.installing && !trt.trt.installing && !basalt.basalt.installing && ![...downloads.values()].some((d) => d.status === 'downloading') }),
-  'GET /api/library': () => { const g = gpu(); return library().map((m) => ({ ...m, base: entryFor(m)?.base, settings: modelSettings(m.id), fit: fit(m.bytes, g), speeds: speeds[m.id] ?? {}, loaded: engine.model === m.id })); },
+  'GET /api/library': () => { const g = gpu(); return library().map((m) => ({ ...m, hears: hears(m), base: entryFor(m)?.base, settings: modelSettings(m.id), fit: fit(m.bytes, g), speeds: speeds[m.id] ?? {}, loaded: engine.model === m.id })); },
   'DELETE /api/library/:id': async ({ id }) => { if (engine.model === id) await unload(); remove(id); connect.resync(); },
   'POST /api/load': ({ b }) => { load(b.id).catch(() => {}); return engine; }, // progress shows in /api/status
   'POST /api/unload': () => unload(),

@@ -30,6 +30,23 @@ The models screen starts with Redline's picks. Below them you can search Hugging
 
 Model ids are the file name without the quant's shard suffix, lowercased: `Inkling-2-Mini-UD-Q4_K_XL.gguf` becomes `inkling-2-mini-ud-q4-k-xl`.
 
+## Chat
+
+The chat screen (`app/src/lib/Chat.svelte`) is a client of `/v1/chat/completions` like any agent. Conversations are kept in the window's own database (IndexedDB) on this PC. `files.js` turns every file into text, pictures or sound before it's sent, so the same file works on every engine:
+
+| File | What the model gets |
+|---|---|
+| Picture | At most 1,536 pixels on its longest side |
+| Video | Up to 16 stills with their times, plus the sound if the model can hear |
+| Sound | The first 10 minutes. Only llama.cpp takes sound, and only for models whose projector has an audio encoder, such as Gemma 4 12B |
+| PDF | The text of each page. Pages without text, up to 20, go as pictures |
+| Word, Excel, PowerPoint | Text, headings, tables, cells and speaker notes, without pictures or charts |
+| Text and code | As it is |
+
+A video's sound goes before its stills. After them, Gemma 4 12B made up what was said in 5 of 6 tries.
+
+Answers are Markdown with LaTeX (KaTeX) and highlighted code. `markdown.js` treats them as untrusted: a model's own HTML keeps only plain formatting, and pictures in an answer become links, because loading one could send the conversation to its address.
+
 ## Running in the background
 
 "Start with Windows" in settings adds Redline to your sign-in startup list (`HKCU\...\Run`, with `--background`). It then starts in the tray with no window, and the GPU stays free until something asks for a model. Closing the window always hides it to the tray; "Quit Redline" in the tray menu stops the service and the model.
@@ -41,7 +58,7 @@ Model ids are the file name without the quant's shard suffix, lowercased: `Inkli
 | `GET /v1/models` | Downloaded models with `context_length` |
 | `POST /v1/chat/completions`, `/v1/responses`, `/v1/messages`, ... | Proxied to the engine, loading the model first if needed |
 | `GET /api/status` | Engine state, graphics card, memory, llama.cpp build, downloads |
-| `GET /api/library`, `DELETE /api/library/:id` | Downloaded models with settings and fit |
+| `GET /api/library`, `DELETE /api/library/:id` | Downloaded models with settings, fit and whether they can hear |
 | `POST /api/load {"id"}`, `POST /api/unload` | |
 | `GET /api/search?q=&for=`, `GET /api/quants?repo=` | Hugging Face search for GGUFs, or with `for=basalt` for Basalt's files; a repo's quants with fit |
 | `POST /api/downloads {"repo","file"}`, `DELETE /api/downloads/:id` | |
@@ -67,6 +84,7 @@ node service/compact.test.mjs     # autocompact against a fake llama-server
 node service/connect.test.mjs     # connecting agents, in a throwaway home folder
 node service/catalog.test.mjs     # the picks against Hugging Face: do the files exist, and at these sizes
 node service/engine.test.mjs      # where a model goes on PCs with more or less memory
+node app/src/lib/chat.test.mjs    # what the chat sends, and how it reads LaTeX
 cd app; npm run tauri dev         # the app, which starts its own service
 ```
 

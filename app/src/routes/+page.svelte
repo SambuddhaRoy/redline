@@ -4,6 +4,7 @@
   import { app, gb, nameOf, poll, refresh, setWelcome, shell, unload } from '$lib/app.svelte.js';
   import { update, watchUpdates, installUpdate } from '$lib/updater.svelte.js';
   import Agents from '$lib/Agents.svelte';
+  import Chat from '$lib/Chat.svelte';
   import Models from '$lib/Models.svelte';
   import Phone from '$lib/Phone.svelte';
   import Settings from '$lib/Settings.svelte';
@@ -25,7 +26,7 @@
   const name = $derived(model ? nameOf(model) : engine?.model);
   const last = $derived(engine?.state === 'ready' ? engine.last_request : null);
   const used = $derived(gpu?.used_mib ? gpu.used_mib / gpu.total_mib : null);
-  const screens = ['models', 'agents', 'phone', 'settings'];
+  const screens = ['models', 'chat', 'agents', 'phone', 'settings'];
   let view = $state();
   $effect(() => { app.screen; view?.scrollTo(0, 0); });
 </script>
@@ -52,6 +53,7 @@
       </header>
       <div class="view" bind:this={view}>
         {#if app.screen === 'models'}<Models />
+        {:else if app.screen === 'chat'}<Chat />
         {:else if app.screen === 'settings'}<Settings />
         {:else}<main class="page"><h1 class="display">{app.screen}</h1>{#if app.screen === 'agents'}<Agents />{:else}<Phone />{/if}</main>{/if}
       </div>

@@ -1,11 +1,11 @@
 // App state and the client for the Redline service (service/redline.mjs on 127.0.0.1:47800).
-const BASE = import.meta.env.VITE_API ?? 'http://127.0.0.1:47800'; // VITE_API: a test service
+export const BASE = import.meta.env.VITE_API ?? 'http://127.0.0.1:47800'; // VITE_API: a test service
 export const inApp = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 const stored = (k, otherwise) => { try { return localStorage.getItem(k) ?? otherwise; } catch { return otherwise; } };
 const store = (k, v) => { try { localStorage.setItem(k, v); } catch {} };
 
 export const app = $state({
-  screen: 'models', // models | agents | phone | settings
+  screen: 'models', // models | chat | agents | phone | settings
   welcome: stored('welcome', 'new'), // the introduction: 'new' before the first start, '0' to '5' the step it's on, 'done'
   theme: stored('theme', 'system'),
   status: null, // GET /api/status, every 1.5 s
@@ -47,7 +47,9 @@ export async function shell(cmd, args) {
 /** For <a onclick>: the webview ignores links to new windows, so the shell opens them in the browser. */
 export function open(e) {
   e.preventDefault();
-  const url = e.currentTarget.href;
+  visit(e.currentTarget.href);
+}
+export function visit(url) {
   if (inApp) act(() => shell('open_url', { url })); else window.open(url);
 }
 

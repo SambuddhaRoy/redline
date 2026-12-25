@@ -18,6 +18,11 @@ const memory = new Map(); // model id -> [{ n, key, summary }], newest last
 
 // Reasoning is left out of the key: the proxy trims it from older turns, so the same message arrives both ways.
 const keyOf = (msgs) => createHash('sha1').update(JSON.stringify(msgs, (k, v) => (k === 'reasoning_content' || k === 'reasoning' ? undefined : v))).digest('hex');
+// A picture is a megabyte of base64 and a few hundred tokens (100 for a video frame, 1,300 for a big one on Qwen),
+// so for counting it stands in as 1,600 characters, or 400 tokens where the engine counted the words.
+// ponytail: a long recording counts as one picture too; count its seconds if people send hours of sound
+const bare = (v) => JSON.stringify(v, (k, x) => ((k === 'url' || k === 'data') && typeof x === 'string' && x.length > 1600 ? 'x'.repeat(1600) : x));
+const pictures = (msgs) => msgs.flatMap((m) => (Array.isArray(m?.content) ? m.content : [])).filter((p) => /image|video|audio/.test(p?.type)).length;
 const systems = (msgs) => { let i = 0; while (msgs[i]?.role === 'system' || msgs[i]?.role === 'developer') i++; return i; };
 const text = (c) => (typeof c === 'string' ? c : Array.isArray(c) ? c.map((p) => p.text ?? `[${p.type}]`).join('\n') : '');
 
@@ -35,7 +40,7 @@ function applyMemory(id, msgs) {
 export function cutPoint(msgs, tokensPerChar, budget) {
   const s = systems(msgs);
   let i = msgs.length, kept = 0;
-  while (i > s + 1 && kept < budget) kept += JSON.stringify(msgs[--i]).length * tokensPerChar;
+  while (i > s + 1 && kept < budget) kept += bare(msgs[--i]).length * tokensPerChar;
   while (i < msgs.length - 1 && !['user', 'assistant'].includes(msgs[i].role)) i++;
   return i > s ? i : -1;
 }
@@ -58,12 +63,12 @@ export async function compact(b, ctx, post) {
   b.messages = msgs;
   const prompt = (await post('/apply-template', { messages: msgs, tools: b.tools })).json?.prompt;
   // TensorRT-LLM can't count for us. Code and JSON run 3 to 4 characters a token; 3 compacts a little early, never late.
-  const tokens = prompt !== undefined ? (await post('/tokenize', { content: prompt })).json?.tokens?.length ?? 0
-    : Buffer.byteLength(JSON.stringify({ messages: msgs, tools: b.tools })) / 3; // bytes: a Chinese character is 3 and about half a token
+  const tokens = prompt !== undefined ? ((await post('/tokenize', { content: prompt })).json?.tokens?.length ?? 0) + 400 * pictures(msgs)
+    : Buffer.byteLength(bare({ messages: msgs, tools: b.tools })) / 3; // bytes: a Chinese character is 3 and about half a token
   if (tokens < ctx * LIMIT) return null;
 
   const s = systems(msgs);
-  const cut = cutPoint(msgs, tokens / JSON.stringify(msgs).length, ctx * KEEP);
+  const cut = cutPoint(msgs, tokens / bare(msgs).length, ctx * KEEP);
   if (cut < 0) return null; // ponytail: one huge recent message can't be split; llama-server refuses it as before
   const head = msgs.slice(s, cut), tail = msgs.slice(cut);
   // Same system prompt, tools and messages as the request, so llama-server reuses its cache and only reads the

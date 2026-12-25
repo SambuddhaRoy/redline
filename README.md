@@ -14,6 +14,7 @@ Redline is a Windows app that runs open models on your own PC, tuned to be fast,
 - Works with NVIDIA, AMD and Intel cards, or none.
 - Offers two more engines for NVIDIA cards: Basalt for RTX 50, and NVIDIA's own TensorRT-LLM for RTX 30 and newer.
 - Finds the coding agents on your PC and adds its models to them.
+- Has a chat of its own, with LaTeX, tables and code, that reads pictures, video, sound, PDFs and Office files.
 - Lets you start jobs, read diffs and approve commands from your phone.
 
 ![The models screen, with one pick for each size](docs/models.png)

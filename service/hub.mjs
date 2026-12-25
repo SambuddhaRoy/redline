@@ -110,6 +110,15 @@ export function ggufMeta(path) {
   return meta;
 }
 
+const ears = new Map(); // projector file -> whether it takes sound
+/** Whether a downloaded model can listen. Its projector says so; Basalt and TensorRT don't take sound. */
+export function hears(m) {
+  if (!m.mmproj?.endsWith('.gguf')) return false;
+  const f = join(m.dir, m.mmproj);
+  if (!ears.has(f)) try { ears.set(f, !!ggufMeta(f)['clip.has_audio_encoder']); } catch { return false; } // still downloading
+  return ears.get(f);
+}
+
 // ---------- downloads ----------
 export const downloads = new Map(); // id -> { id, repo, file, bytes, done, status, error }
 

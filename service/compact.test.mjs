@@ -42,4 +42,16 @@ b = { model: 'm', messages: later }; calls = [];
 console.log(await compact(b, ctx, post));
 b = { model: 'm', messages: [...structuredClone(later), { role: 'user', content: 'more' }] }; calls = [];
 assert.equal(await compact(b, ctx, post), null); assert.ok(!calls.includes('/v1/chat/completions'));
-console.log('second summary reused; all checks pass');
+console.log('second summary reused');
+
+// Pictures: a megabyte of base64 is a few hundred tokens, so it neither fills the window nor hides the text around it.
+const shot = { role: 'user', content: [{ type: 'text', text: 'look' }, { type: 'image_url', image_url: { url: 'data:image/jpeg;base64,' + 'A'.repeat(1e6) } }] };
+const silent = async (path, body) => (path === '/apply-template' ? { status: 404, json: null } : post(path, body)); // TensorRT-LLM can't count
+assert.equal(await compact({ model: 'p', messages: [shot] }, ctx, silent), null, 'one picture fits');
+const seen = async (path, body) => (path === '/apply-template' ? { status: 200, json: { prompt: body.messages.map((m) => (typeof m.content === 'string' ? m.content : 'look<media>')).join('\n') } } : post(path, body));
+b = { model: 'p', messages: [shot, { role: 'assistant', content: 'a cat' }, ...convo.slice(1)] };
+assert.ok((await compact(b, ctx, seen)).startsWith('compacted'));
+assert.ok(!JSON.stringify(b.messages).includes('AAAA') && b.messages.length > 4, 'the old picture is summarized, recent messages stay');
+assert.equal(await compact({ model: 'q', messages: Array.from({ length: 10 }, () => shot) }, ctx, seen), null);
+assert.ok(await compact({ model: 'q', messages: Array.from({ length: 40 }, () => shot) }, ctx, seen), '40 pictures fill 16K');
+console.log('pictures counted; all checks pass');
